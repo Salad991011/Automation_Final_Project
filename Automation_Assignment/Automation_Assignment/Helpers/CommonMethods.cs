@@ -4,7 +4,6 @@ using System.Linq;
 using Automation_Assignment.Data;
 using OpenQA.Selenium;
 using OpenQA.Selenium.Support.UI;
-using SeleniumExtras.WaitHelpers;
 
 namespace Automation_Assignment.Helpers
 {
@@ -34,7 +33,18 @@ namespace Automation_Assignment.Helpers
             By locator,
             int timeoutSeconds = GlobalConstants.DefaultTimeoutSeconds)
         {
-            return CreateWait(driver, timeoutSeconds).Until(ExpectedConditions.ElementIsVisible(locator));
+            return CreateWait(driver, timeoutSeconds).Until(drv =>
+            {
+                try
+                {
+                    IWebElement? el = drv.FindElements(locator).FirstOrDefault();
+                    return el != null && el.Displayed ? el : null;
+                }
+                catch (StaleElementReferenceException)
+                {
+                    return null;
+                }
+            })!;
         }
 
         /// <summary>
@@ -45,7 +55,18 @@ namespace Automation_Assignment.Helpers
             By locator,
             int timeoutSeconds = GlobalConstants.DefaultTimeoutSeconds)
         {
-            return CreateWait(driver, timeoutSeconds).Until(ExpectedConditions.ElementToBeClickable(locator));
+            return CreateWait(driver, timeoutSeconds).Until(drv =>
+            {
+                try
+                {
+                    IWebElement? el = drv.FindElements(locator).FirstOrDefault();
+                    return el != null && el.Displayed && el.Enabled ? el : null;
+                }
+                catch (StaleElementReferenceException)
+                {
+                    return null;
+                }
+            })!;
         }
 
         #endregion

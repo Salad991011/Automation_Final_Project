@@ -17,6 +17,8 @@
     <PackageReference Include="ExtentReports" Version="5.0.4" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
     <PackageReference Include="MSTest" Version="3.6.4" />
+    <PackageReference Include="Npgsql" Version="9.0.5" />
+    <PackageReference Include="Selenium.Support" Version="4.55.0" />
     <PackageReference Include="Selenium.WebDriver.ChromeDriver" Version="159.0.8154.5900" />
   </ItemGroup>
 

@@ -25,8 +25,24 @@ namespace Automation_Assignment.AssistantMethod
     }
 
     /// <summary>
+    /// Represents a single category filter test case row stored in the
+    /// <c>CategoryFilters</c> sheet of <c>CatalogTestData.xlsx</c>.
+    /// </summary>
+    public class CategoryFilterRecord
+    {
+        public string EntryId { get; set; } = string.Empty;
+        public string ActorCredentialId { get; set; } = string.Empty;
+        public string ActorEmail { get; set; } = string.Empty;
+        public string ActorPassword { get; set; } = string.Empty;
+        public string CaseType { get; set; } = string.Empty;
+        public string CategoryValue { get; set; } = string.Empty;
+        public int ExpectedDbProductCount { get; set; }
+        public string ExpectedNote { get; set; } = string.Empty;
+    }
+
+    /// <summary>
     /// Domain assistant responsible for generating positive, boundary, and negative catalog
-    /// search test cases in <c>CatalogTestData.xlsx</c> and resolving active customer actors.
+    /// search and category filter test cases in <c>CatalogTestData.xlsx</c> and resolving active customer actors.
     /// </summary>
     public static class CatalogAssistant
     {
@@ -41,6 +57,20 @@ namespace Automation_Assignment.AssistantMethod
             "ExpectedResultType",
             "ExpectedNote"
         };
+
+        private static readonly string[] CategoryHeaders =
+        {
+            "Entry_ID",
+            "ActorCredential_ID",
+            "ActorEmail",
+            "ActorPassword",
+            "CaseType",
+            "CategoryValue",
+            "ExpectedDbProductCount",
+            "ExpectedNote"
+        };
+
+        #region Search Keywords (SEL-03)
 
         /// <summary>
         /// Builds dynamic search test cases (live catalog titles, special-character boundaries,
@@ -113,6 +143,85 @@ namespace Automation_Assignment.AssistantMethod
                 GlobalConstants.SearchKeywordsSheetName,
                 ReadSearchKeywordRow);
         }
+
+        #endregion
+
+        #region Category Filters (SEL-04)
+
+        /// <summary>
+        /// Builds category filter test cases from authoritative PostgreSQL active categories
+        /// (plus an <c>AllCategoriesReset</c> case), persists them to
+        /// <c>CatalogTestData.xlsx -> CategoryFilters</c>, and returns the saved rows.
+        /// </summary>
+        public static List<CategoryFilterRecord> GenerateAndGetCategoryCases(
+            IReadOnlyList<DbCategorySummary> dbCategories)
+        {
+            if (dbCategories == null || dbCategories.Count == 0)
+            {
+                throw new ArgumentException("At least one active database category is required.", nameof(dbCategories));
+            }
+
+            List<LoginCredentialRecord> activeUsers = EnsureAndGetActiveUsers();
+            var records = new List<CategoryFilterRecord>();
+
+            for (int i = 0; i < dbCategories.Count; i++)
+            {
+                DbCategorySummary cat = dbCategories[i];
+                LoginCredentialRecord actor = activeUsers[i % activeUsers.Count];
+
+                records.Add(new CategoryFilterRecord
+                {
+                    EntryId = $"{GlobalConstants.CategoryEntryIdPrefix}{records.Count + 1:D2}",
+                    ActorCredentialId = actor.EntryId,
+                    ActorEmail = actor.Email,
+                    ActorPassword = actor.Password,
+                    CaseType = "SingleCategoryFilter",
+                    CategoryValue = cat.Name,
+                    ExpectedDbProductCount = cat.ActiveProductCount,
+                    ExpectedNote = $"Filter by '{cat.Name}' and verify {cat.ActiveProductCount} active DB product(s)"
+                });
+            }
+
+            // Final case: Reset back to "All Categories" (value = "") and verify total active count
+            int totalActiveProducts = dbCategories.Sum(c => c.ActiveProductCount);
+            LoginCredentialRecord resetActor = activeUsers[records.Count % activeUsers.Count];
+
+            records.Add(new CategoryFilterRecord
+            {
+                EntryId = $"{GlobalConstants.CategoryEntryIdPrefix}{records.Count + 1:D2}",
+                ActorCredentialId = resetActor.EntryId,
+                ActorEmail = resetActor.Email,
+                ActorPassword = resetActor.Password,
+                CaseType = "AllCategoriesReset",
+                CategoryValue = string.Empty,
+                ExpectedDbProductCount = totalActiveProducts,
+                ExpectedNote = $"Reset to 'All Categories' and verify {totalActiveProducts} total active DB product(s)"
+            });
+
+            ExcelWorkbookHelper.WriteRowsToSheet(
+                GlobalConstants.CatalogDataExcelPath,
+                GlobalConstants.CategoryFiltersSheetName,
+                CategoryHeaders,
+                records,
+                WriteCategoryFilterRow);
+
+            return ReadAllCategoryCases();
+        }
+
+        /// <summary>
+        /// Reads all persisted category filter test cases from <c>CatalogTestData.xlsx -> CategoryFilters</c>.
+        /// </summary>
+        public static List<CategoryFilterRecord> ReadAllCategoryCases()
+        {
+            return ExcelWorkbookHelper.ReadRowsFromSheet(
+                GlobalConstants.CatalogDataExcelPath,
+                GlobalConstants.CategoryFiltersSheetName,
+                ReadCategoryFilterRow);
+        }
+
+        #endregion
+
+        #region Shared Actor Resolution & Private Helpers
 
         /// <summary>
         /// Returns active customer credentials from <c>UsersData.xlsx</c> (<c>IsCurrentlyUsed = true</c>),
@@ -253,6 +362,43 @@ namespace Automation_Assignment.AssistantMethod
             };
         }
 
+        private static void WriteCategoryFilterRow(IXLWorksheet sheet, int row, CategoryFilterRecord record)
+        {
+            sheet.Cell(row, 1).Value = record.EntryId;
+            sheet.Cell(row, 2).Value = record.ActorCredentialId;
+            sheet.Cell(row, 3).Value = record.ActorEmail;
+            sheet.Cell(row, 4).Value = record.ActorPassword;
+            sheet.Cell(row, 5).Value = record.CaseType;
+            sheet.Cell(row, 6).Value = record.CategoryValue;
+            sheet.Cell(row, 7).Value = record.ExpectedDbProductCount;
+            sheet.Cell(row, 8).Value = record.ExpectedNote;
+        }
+
+        private static CategoryFilterRecord? ReadCategoryFilterRow(IXLWorksheet sheet, int row)
+        {
+            string entryId = sheet.Cell(row, 1).GetString().Trim();
+            string caseType = sheet.Cell(row, 5).GetString().Trim();
+
+            if (string.IsNullOrWhiteSpace(entryId) && string.IsNullOrWhiteSpace(caseType))
+            {
+                return null;
+            }
+
+            int.TryParse(sheet.Cell(row, 7).GetString().Trim(), out int expectedCount);
+
+            return new CategoryFilterRecord
+            {
+                EntryId = entryId,
+                ActorCredentialId = sheet.Cell(row, 2).GetString().Trim(),
+                ActorEmail = sheet.Cell(row, 3).GetString().Trim(),
+                ActorPassword = sheet.Cell(row, 4).GetString().Trim(),
+                CaseType = caseType,
+                CategoryValue = sheet.Cell(row, 6).GetString().Trim(),
+                ExpectedDbProductCount = expectedCount,
+                ExpectedNote = sheet.Cell(row, 8).GetString().Trim()
+            };
+        }
+
         private static List<LoginCredentialRecord> TryReadUsersFromLoginInfo()
         {
             if (!File.Exists(GlobalConstants.UsersDataExcelPath))
@@ -271,5 +417,7 @@ namespace Automation_Assignment.AssistantMethod
                 return new List<LoginCredentialRecord>();
             }
         }
+
+        #endregion
     }
 }

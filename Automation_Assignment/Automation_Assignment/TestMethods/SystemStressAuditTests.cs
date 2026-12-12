@@ -11,8 +11,8 @@ using OpenQA.Selenium;
 namespace Automation_Assignment.TestMethods
 {
     /// <summary>
-    /// Unified adversarial, security, encoding, and UI-hygiene stress audit across
-    /// SEL-01 (Login), SEL-02 (Registration), and SEL-03 (Catalog &amp; Search).
+    /// Unified adversarial, security, encoding, database-parity, and UI-hygiene stress audit across
+    /// SEL-01 (Login), SEL-02 (Registration), SEL-03 (Catalog &amp; Search), and SEL-04 (Category Filter).
     /// Collects all reproducible bugs without aborting early and exports them to
     /// <c>CatalogTestData.xlsx -> DiscoveredBugs</c>.
     /// </summary>
@@ -23,8 +23,9 @@ namespace Automation_Assignment.TestMethods
         [TestCategory("SEL-01")]
         [TestCategory("SEL-02")]
         [TestCategory("SEL-03")]
+        [TestCategory("SEL-04")]
         [TestCategory("AdversarialAudit")]
-        public void Audit_SEL01_SEL02_SEL03_ForLoggableDefects()
+        public void Audit_SEL01_To_SEL04_ForLoggableDefects()
         {
             IWebDriver driver = ManageDriver.driver
                 ?? throw new InvalidOperationException("WebDriver is not initialized.");
@@ -115,7 +116,7 @@ namespace Automation_Assignment.TestMethods
                 string.Empty,
                 actor.Email,
                 actor.Password,
-                "[AUDIT-SEL03]");
+                "[AUDIT-SEL03/04]");
 
             homePage.NavigateToHome(GlobalConstants.HomePageUrl);
             List<string> brokenImages = homePage.GetBrokenProductImageSources();
@@ -169,6 +170,45 @@ namespace Automation_Assignment.TestMethods
                     return null;
                 }));
 
+            // 4. SEL-04 Audit: Database vs. Category Dropdown parity + tampered category option stress
+            homePage.NavigateToHome(GlobalConstants.HomePageUrl);
+            AuditCategoryDatabaseParity(homePage, allDefects);
+
+            allDefects.AddRange(AdversarialAuditHelper.RunVectorAudit(
+                driver,
+                moduleTag: "SEL-04 (CategoryFilter)",
+                vectors: GlobalConstants.SharedAdversarialVectors,
+                executeAction: vector =>
+                {
+                    homePage.NavigateToHome(GlobalConstants.HomePageUrl);
+                    string beforeCounter = homePage.GetCounterRawText();
+                    homePage.InjectAndSelectCustomCategory(vector.Payload);
+                    homePage.WaitForCategoryFilterSettled(beforeCounter, expectedCount: 0);
+                },
+                evaluateDomainDefect: vector =>
+                {
+                    if (!homePage.IsCategoryDropdownResponsiveAndIntact())
+                    {
+                        return "Category filter dropdown froze or disappeared after tampered option selection.";
+                    }
+
+                    // Empty/whitespace payload maps to value="" ("All Categories"), which legitimately shows all products
+                    if (string.IsNullOrWhiteSpace(vector.Payload))
+                    {
+                        return null;
+                    }
+
+                    int displayedCards = homePage.GetDisplayedProductCardCount();
+                    int reportedCount = homePage.GetReportedProductsCount();
+
+                    if (displayedCards > 0 || reportedCount > 0)
+                    {
+                        return $"Tampered category filter '{vector.Category}' returned {displayedCards} card(s) (counter reported: {reportedCount}) instead of 0.";
+                    }
+
+                    return null;
+                }));
+
             loginPage.LogoutIfPresent();
 
             // Re-number Bug IDs sequentially across all audited modules before exporting
@@ -177,7 +217,74 @@ namespace Automation_Assignment.TestMethods
                 allDefects[i].BugId = $"{GlobalConstants.BugIdPrefix}{i + 1:D2}";
             }
 
-            AdversarialAuditHelper.ExportAndAssertZeroDefects(allDefects, "SEL-01/02/03 Stress Audit");
+            AdversarialAuditHelper.ExportAndAssertZeroDefects(allDefects, "SEL-01 to SEL-04 Stress Audit");
+        }
+
+        /// <summary>
+        /// Compares PostgreSQL active category/product counts against the UI Category dropdown labels
+        /// and initial "All Categories" catalog counter, logging any discrepancy as a defect.
+        /// </summary>
+        private static void AuditCategoryDatabaseParity(
+            HomePage homePage,
+            List<DiscoveredDefectRecord> defects)
+        {
+            List<DbCategorySummary> dbCategories = DatabaseHelper.GetActiveCategoriesWithCounts();
+            List<CategoryDropdownOption> uiOptions = homePage.GetCategoryDropdownOptions()
+                .Where(o => !string.IsNullOrWhiteSpace(o.Value))
+                .ToList();
+
+            int totalDbActiveProducts = dbCategories.Sum(c => c.ActiveProductCount);
+            int uiInitialCounter = homePage.GetReportedProductsCount();
+
+            if (uiInitialCounter >= 0 && uiInitialCounter != totalDbActiveProducts)
+            {
+                defects.Add(new DiscoveredDefectRecord
+                {
+                    BugId = $"{GlobalConstants.BugIdPrefix}{defects.Count + 1:D2}",
+                    Module = "SEL-04 (CategoryDBParity)",
+                    VectorId = "CAT-DB-01",
+                    Category = "CatalogTotalVsDatabaseMismatch",
+                    PayloadPreview = "SELECT COUNT(*) FROM \"Products\" WHERE \"IsActive\" = TRUE",
+                    ExpectedBehavior = $"Initial 'All Categories' counter should match active DB products ({totalDbActiveProducts})",
+                    ActualSymptom = $"UI counter reported {uiInitialCounter} products found, while PostgreSQL has {totalDbActiveProducts} active products across {dbCategories.Count} active categories.",
+                    DetectedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+                });
+            }
+
+            foreach (DbCategorySummary dbCat in dbCategories)
+            {
+                CategoryDropdownOption? uiOpt = uiOptions.FirstOrDefault(o =>
+                    string.Equals(o.Value, dbCat.Name, StringComparison.OrdinalIgnoreCase));
+
+                if (uiOpt == null)
+                {
+                    defects.Add(new DiscoveredDefectRecord
+                    {
+                        BugId = $"{GlobalConstants.BugIdPrefix}{defects.Count + 1:D2}",
+                        Module = "SEL-04 (CategoryDBParity)",
+                        VectorId = "CAT-DB-02",
+                        Category = "MissingCategoryInDropdown",
+                        PayloadPreview = $"Category: {dbCat.Name}",
+                        ExpectedBehavior = $"Active DB category '{dbCat.Name}' must appear in UI Category dropdown",
+                        ActualSymptom = $"Category '{dbCat.Name}' exists in PostgreSQL (IsActive=true) but is missing from UI dropdown.",
+                        DetectedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+                    });
+                }
+                else if (uiOpt.ParsedOptionCount.HasValue && uiOpt.ParsedOptionCount.Value != dbCat.ActiveProductCount)
+                {
+                    defects.Add(new DiscoveredDefectRecord
+                    {
+                        BugId = $"{GlobalConstants.BugIdPrefix}{defects.Count + 1:D2}",
+                        Module = "SEL-04 (CategoryDBParity)",
+                        VectorId = "CAT-DB-03",
+                        Category = "CategoryDropdownCountMismatch",
+                        PayloadPreview = $"Category: {dbCat.Name}",
+                        ExpectedBehavior = $"Dropdown label count for '{dbCat.Name}' should equal DB active count ({dbCat.ActiveProductCount})",
+                        ActualSymptom = $"Dropdown displayed '{uiOpt.Label}', while PostgreSQL returned {dbCat.ActiveProductCount} active products.",
+                        DetectedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+                    });
+                }
+            }
         }
 
         private static bool HasHorizontalViewportOverflow(IWebDriver driver, out long scrollWidth, out long innerWidth)

@@ -5,13 +5,34 @@ using System.Text.RegularExpressions;
 using Automation_Assignment.Data;
 using Automation_Assignment.Helpers;
 using OpenQA.Selenium;
+using OpenQA.Selenium.Support.UI;
 
 namespace Automation_Assignment.POM
 {
     /// <summary>
+    /// Represents a single option rendered inside the Home filter-bar Category dropdown
+    /// (e.g., <c>Value = "Clothing"</c>, <c>Label = "Clothing (4)"</c>, <c>OptionCount = 4</c>).
+    /// </summary>
+    public class CategoryDropdownOption
+    {
+        public string Value { get; set; } = string.Empty;
+        public string Label { get; set; } = string.Empty;
+        public int? ParsedOptionCount { get; set; }
+    }
+
+    /// <summary>
+    /// Represents the scraped category badge and title of a visible product card in the catalog grid.
+    /// </summary>
+    public class RenderedProductCard
+    {
+        public string Category { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+    }
+
+    /// <summary>
     /// Page Object Model for the EduShop Home / Catalog page (<c>/</c>), encapsulating
-    /// hero search interactions, live product card scraping, image integrity checks,
-    /// and results counter synchronization.
+    /// hero search interactions, category dropdown filtering, pagination traversal,
+    /// live product card scraping, image integrity checks, and results counter synchronization.
     /// </summary>
     public class HomePage : BasePage
     {
@@ -22,6 +43,9 @@ namespace Automation_Assignment.POM
 
         private static readonly By HeroSearchButton =
             By.XPath("//div[contains(@class,'hero-search')]//button[contains(@class,'btn-primary')]");
+
+        private static readonly By CategorySelectDropdown =
+            By.XPath("//div[contains(@class,'filter-bar')]//div[contains(@class,'col-md-4')][1]//select");
 
         private static readonly By ProductsFoundCounter =
             By.XPath("//div[contains(@class,'filter-bar')]//div[contains(@class,'text-end')][.//i[contains(@class,'bi-grid')]]");
@@ -34,6 +58,12 @@ namespace Automation_Assignment.POM
 
         private static readonly By ProductCardImages =
             By.XPath("//div[contains(@class,'product-card')]//img");
+
+        private static readonly By PaginationNextButton =
+            By.XPath("//ul[contains(@class,'pagination')]//li[not(contains(@class,'disabled'))]//button[contains(@class,'page-link') and contains(normalize-space(),'Next')]");
+
+        private static readonly By ActivePageButton =
+            By.XPath("//ul[contains(@class,'pagination')]//li[contains(@class,'active')]//button[contains(@class,'page-link')]");
 
         #endregion
 
@@ -90,17 +120,120 @@ namespace Automation_Assignment.POM
 
         #endregion
 
+        #region Category Filter Actions (SEL-04)
+
+        /// <summary>
+        /// Selects a category option in the filter bar by its <c>value</c> attribute
+        /// (pass <c>""</c> to select <c>All Categories</c>).
+        /// </summary>
+        public void SelectCategoryByValue(string categoryValue)
+        {
+            IWebElement selectElement = CommonMethods.WaitForVisible(Driver, CategorySelectDropdown, timeoutSeconds: 5);
+            var dropdown = new SelectElement(selectElement);
+            dropdown.SelectByValue(categoryValue ?? string.Empty);
+        }
+
+        /// <summary>
+        /// Reads all options currently rendered inside the Category filter <c>&lt;select&gt;</c>.
+        /// </summary>
+        public List<CategoryDropdownOption> GetCategoryDropdownOptions()
+        {
+            IWebElement selectElement = CommonMethods.WaitForVisible(Driver, CategorySelectDropdown, timeoutSeconds: 5);
+            var dropdown = new SelectElement(selectElement);
+
+            var options = new List<CategoryDropdownOption>();
+            foreach (IWebElement opt in dropdown.Options)
+            {
+                string value = (opt.GetAttribute("value") ?? string.Empty).Trim();
+                string label = opt.Text.Trim();
+                Match countMatch = Regex.Match(label, @"\((\d+)\)\s*$");
+
+                options.Add(new CategoryDropdownOption
+                {
+                    Value = value,
+                    Label = label,
+                    ParsedOptionCount = countMatch.Success && int.TryParse(countMatch.Value, out int parsed)
+                        ? parsed
+                        : null
+                });
+            }
+
+            return options;
+        }
+
+        /// <summary>
+        /// Waits until the filter-bar counter reflects a category selection change.
+        /// </summary>
+        public void WaitForCategoryFilterSettled(string previousCounterText, int expectedCount = -1)
+        {
+            var wait = CommonMethods.CreateWait(Driver, timeoutSeconds: 5);
+            try
+            {
+                wait.Until(drv =>
+                {
+                    string currentCounter = GetCounterRawText();
+                    if (!string.IsNullOrEmpty(previousCounterText) &&
+                        !string.Equals(currentCounter, previousCounterText, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    if (expectedCount >= 0)
+                    {
+                        return GetDisplayedProductCardCount() == expectedCount;
+                    }
+
+                    return false;
+                });
+            }
+            catch (WebDriverTimeoutException)
+            {
+                // Let explicit test assertions report exact mismatch details
+            }
+        }
+
+        /// <summary>
+        /// Verifies that the Category filter dropdown remains displayed and enabled.
+        /// </summary>
+        public bool IsCategoryDropdownResponsiveAndIntact() =>
+            AreControlsResponsive(CategorySelectDropdown);
+
+        /// <summary>
+        /// Injects a synthetic <c>&lt;option&gt;</c> with <paramref name="rawCategoryValue"/> into the
+        /// Category <c>&lt;select&gt;</c> element and dispatches a <c>change</c> event to probe
+        /// client/server resilience against tampered category filter values.
+        /// </summary>
+        public void InjectAndSelectCustomCategory(string rawCategoryValue)
+        {
+            IWebElement selectElement = CommonMethods.WaitForVisible(Driver, CategorySelectDropdown, timeoutSeconds: 5);
+            ((IJavaScriptExecutor)Driver).ExecuteScript(@"
+                const sel = arguments[0];
+                const val = arguments[1];
+                let opt = Array.from(sel.options).find(o => o.value === val);
+                if (!opt) {
+                    opt = document.createElement('option');
+                    opt.value = val;
+                    opt.text = val;
+                    sel.appendChild(opt);
+                }
+                sel.value = val;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+            ", selectElement, rawCategoryValue ?? string.Empty);
+        }
+
+        #endregion
+
         #region Catalog Scraping & Verification Queries
 
         /// <summary>
-        /// Scrapes distinct, non-synthetic product titles currently displayed in the catalog grid.
+        /// Scrapes structured <see cref="RenderedProductCard"/> items (category badge + title)
+        /// for every visible product card on the current catalog page.
         /// </summary>
-        public List<string> GetLiveCatalogProductTitles()
+        public List<RenderedProductCard> GetDisplayedProductCardsInfo()
         {
-            var titles = new List<string>();
+            var cards = new List<RenderedProductCard>();
             try
             {
-                CommonMethods.WaitForVisible(Driver, ProductCards, timeoutSeconds: 5);
                 foreach (IWebElement cardBody in Driver.FindElements(ProductCardBodyText))
                 {
                     if (!cardBody.Displayed)
@@ -114,14 +247,102 @@ namespace Automation_Assignment.POM
                         .Where(l => !string.IsNullOrWhiteSpace(l))
                         .ToArray();
 
-                    // Line 0 is the category badge; line 1 is the product title
-                    string candidate = lines.Length >= 2 ? lines[1] : (lines.Length == 1 ? lines[0] : string.Empty);
-
-                    // Exclude synthetic test rows (e.g., test4, test5) from random positive search picks
-                    if (!string.IsNullOrWhiteSpace(candidate) &&
-                        !Regex.IsMatch(candidate, @"^test\d*$", RegexOptions.IgnoreCase))
+                    if (lines.Length >= 2)
                     {
-                        titles.Add(candidate);
+                        cards.Add(new RenderedProductCard
+                        {
+                            Category = lines[0],
+                            Title = lines[1]
+                        });
+                    }
+                    else if (lines.Length == 1)
+                    {
+                        cards.Add(new RenderedProductCard
+                        {
+                            Category = string.Empty,
+                            Title = lines[0]
+                        });
+                    }
+                }
+            }
+            catch (StaleElementReferenceException)
+            {
+                // Return partial list if DOM re-rendered mid-read
+            }
+
+            return cards;
+        }
+
+        /// <summary>
+        /// Collects <see cref="RenderedProductCard"/> items across ALL pagination pages for the
+        /// currently active filter by clicking <c>Next</c> until the last page is reached.
+        /// </summary>
+        public List<RenderedProductCard> GetAllPaginatedProductCardsInfo(int maxPages = 20)
+        {
+            var allCards = new List<RenderedProductCard>();
+            int visitedPages = 0;
+
+            while (visitedPages < maxPages)
+            {
+                visitedPages++;
+                allCards.AddRange(GetDisplayedProductCardsInfo());
+
+                IWebElement? nextBtn = Driver.FindElements(PaginationNextButton)
+                    .FirstOrDefault(b => b.Displayed && b.Enabled);
+
+                if (nextBtn == null)
+                {
+                    break;
+                }
+
+                string previousActivePage = Driver.FindElements(ActivePageButton)
+                    .FirstOrDefault()?.Text.Trim() ?? string.Empty;
+
+                try
+                {
+                    nextBtn.Click();
+                }
+                catch (Exception ex) when (ex is WebDriverException || ex is InvalidOperationException)
+                {
+                    ((IJavaScriptExecutor)Driver).ExecuteScript("arguments[0].click();", nextBtn);
+                }
+
+                var wait = CommonMethods.CreateWait(Driver, timeoutSeconds: 5);
+                try
+                {
+                    wait.Until(drv =>
+                    {
+                        string currentActivePage = drv.FindElements(ActivePageButton)
+                            .FirstOrDefault()?.Text.Trim() ?? string.Empty;
+                        return !string.IsNullOrEmpty(currentActivePage) &&
+                               !string.Equals(currentActivePage, previousActivePage, StringComparison.OrdinalIgnoreCase);
+                    });
+                }
+                catch (WebDriverTimeoutException)
+                {
+                    break;
+                }
+            }
+
+            return allCards;
+        }
+
+        /// <summary>
+        /// Scrapes distinct, non-synthetic product titles currently displayed in the catalog grid.
+        /// </summary>
+        public List<string> GetLiveCatalogProductTitles()
+        {
+            var titles = new List<string>();
+            try
+            {
+                CommonMethods.WaitForVisible(Driver, ProductCards, timeoutSeconds: 5);
+                foreach (RenderedProductCard card in GetDisplayedProductCardsInfo())
+                {
+                    // Exclude synthetic test rows (e.g., test4, test5) from random positive search picks
+                    if (!string.IsNullOrWhiteSpace(card.Title) &&
+                        !Regex.IsMatch(card.Title, @"^test\d*$", RegexOptions.IgnoreCase))
+                    {
+                        titles.Add(card.Title);
                     }
                 }
             }
@@ -154,9 +375,9 @@ namespace Automation_Assignment.POM
                         continue;
                     }
 
-                    bool isLoaded = (bool)js.ExecuteScript(
+                    bool isLoaded = js.ExecuteScript(
                         "return arguments[0].complete && typeof arguments[0].naturalWidth !== 'undefined' && arguments[0].naturalWidth > 0;",
-                        img);
+                        img) is true;
 
                     if (!isLoaded)
                     {

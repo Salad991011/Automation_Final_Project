@@ -139,5 +139,12 @@ namespace Automation_Assignment.Data
         };
 
         #endregion
+        // PostgreSQL Database Verification (SEL-04 / SEL-05 / SEL-06)
+        public const string PostgresConnectionString =
+            "Host=localhost;Port=5433;Database=ecommerce_db;Username=postgres;Password=postgres123";
+
+        // Category Verification Sheet Constants (SEL-04)
+        public const string CategoryFiltersSheetName = "CategoryFilters";
+        public const string CategoryEntryIdPrefix = "CAT-";
     }
 }
