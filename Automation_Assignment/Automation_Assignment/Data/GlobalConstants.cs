@@ -146,5 +146,9 @@ namespace Automation_Assignment.Data
         // Category Verification Sheet Constants (SEL-04)
         public const string CategoryFiltersSheetName = "CategoryFilters";
         public const string CategoryEntryIdPrefix = "CAT-";
+        // Cart Verification Constants (SEL-05)
+        public const string CartPageUrl = BaseUrl + "cart";
+        public const string CartScenariosSheetName = "CartScenarios";
+        public const string CartEntryIdPrefix = "CART-";
     }
 }

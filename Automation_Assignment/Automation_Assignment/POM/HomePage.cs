@@ -32,7 +32,7 @@ namespace Automation_Assignment.POM
     /// <summary>
     /// Page Object Model for the EduShop Home / Catalog page (<c>/</c>), encapsulating
     /// hero search interactions, category dropdown filtering, pagination traversal,
-    /// live product card scraping, image integrity checks, and results counter synchronization.
+    /// add-to-cart actions, live product card scraping, image integrity checks, and counter synchronization.
     /// </summary>
     public class HomePage : BasePage
     {
@@ -64,6 +64,12 @@ namespace Automation_Assignment.POM
 
         private static readonly By ActivePageButton =
             By.XPath("//ul[contains(@class,'pagination')]//li[contains(@class,'active')]//button[contains(@class,'page-link')]");
+
+        private static readonly By NavbarCartLink =
+            By.XPath("//app-navbar//a[@routerlink='/cart']");
+
+        private static readonly By NavbarCartBadge =
+            By.XPath("//app-navbar//a[@routerlink='/cart']//span[contains(@class,'badge')]");
 
         #endregion
 
@@ -466,6 +472,134 @@ namespace Automation_Assignment.POM
         /// </summary>
         public bool IsSearchBarResponsiveAndIntact() =>
             AreControlsResponsive(HeroSearchInput, HeroSearchButton);
+
+        #endregion
+
+        #region Add-to-Cart Actions (SEL-05)
+
+        /// <summary>
+        /// Reads the integer item count displayed in the navbar Cart badge (returns 0 when no badge is rendered).
+        /// </summary>
+        public int GetNavbarCartBadgeCount()
+        {
+            try
+            {
+                IWebElement? badge = Driver.FindElements(NavbarCartBadge).FirstOrDefault();
+                if (badge == null)
+                {
+                    return 0;
+                }
+
+                string raw = badge.Text.Trim();
+                return int.TryParse(raw, out int count) ? count : 0;
+            }
+            catch (StaleElementReferenceException)
+            {
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Finds the product card matching <paramref name="productTitle"/> (searching by title first so
+        /// paginated items are immediately visible), clicks its enabled <c>Add</c> button, and waits
+        /// for the navbar cart badge count to increment.
+        /// </summary>
+        public void AddProductToCartByTitle(string productTitle)
+        {
+            SearchProduct(productTitle);
+            WaitForSearchSettled("Found");
+
+            int beforeCount = GetNavbarCartBadgeCount();
+            IWebElement card = FindProductCardElementByTitle(productTitle);
+            IWebElement addBtn = card.FindElement(By.XPath(".//div[contains(@class,'card-footer')]//button[contains(@class,'btn-primary')]"));
+
+            AssertAddButtonIsEnabled(addBtn, productTitle);
+
+            try
+            {
+                addBtn.Click();
+            }
+            catch (Exception ex) when (ex is WebDriverException || ex is InvalidOperationException)
+            {
+                ((IJavaScriptExecutor)Driver).ExecuteScript("arguments[0].click();", addBtn);
+            }
+
+            var wait = CommonMethods.CreateWait(Driver, timeoutSeconds: 5);
+            try
+            {
+                wait.Until(_ => GetNavbarCartBadgeCount() == beforeCount + 1);
+            }
+            catch (WebDriverTimeoutException)
+            {
+                // Let explicit test assertions report exact badge count mismatch
+            }
+        }
+
+        /// <summary>
+        /// Checks whether the <c>Add</c> button for <paramref name="productTitle"/> is enabled in the catalog UI.
+        /// </summary>
+        public bool IsProductAddButtonEnabled(string productTitle)
+        {
+            SearchProduct(productTitle);
+            WaitForSearchSettled("Found");
+
+            IWebElement card = FindProductCardElementByTitle(productTitle);
+            IWebElement addBtn = card.FindElement(By.XPath(".//div[contains(@class,'card-footer')]//button[contains(@class,'btn-primary')]"));
+            return addBtn.Enabled && addBtn.GetAttribute("disabled") == null;
+        }
+
+        /// <summary>
+        /// Strips the <c>disabled</c> attribute from <paramref name="productTitle"/>'s <c>Add</c> button
+        /// via JavaScript and clicks it to verify whether the backend enforces stock availability.
+        /// </summary>
+        public void ForceEnableAndClickAddByTitle(string productTitle)
+        {
+            SearchProduct(productTitle);
+            WaitForSearchSettled("Found");
+
+            IWebElement card = FindProductCardElementByTitle(productTitle);
+            IWebElement addBtn = card.FindElement(By.XPath(".//div[contains(@class,'card-footer')]//button[contains(@class,'btn-primary')]"));
+
+            ((IJavaScriptExecutor)Driver).ExecuteScript(@"
+                arguments[0].removeAttribute('disabled');
+                arguments[0].disabled = false;
+                arguments[0].click();
+            ", addBtn);
+        }
+
+        private IWebElement FindProductCardElementByTitle(string productTitle)
+        {
+            CommonMethods.WaitForVisible(Driver, ProductCards, timeoutSeconds: 5);
+            foreach (IWebElement card in Driver.FindElements(ProductCards))
+            {
+                if (!card.Displayed)
+                {
+                    continue;
+                }
+
+                string[] lines = card.FindElement(By.XPath(".//div[contains(@class,'card-body')]")).Text
+                    .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(l => l.Trim())
+                    .Where(l => !string.IsNullOrWhiteSpace(l))
+                    .ToArray();
+
+                string title = lines.Length >= 2 ? lines[1] : (lines.FirstOrDefault() ?? string.Empty);
+                if (string.Equals(title, productTitle, StringComparison.OrdinalIgnoreCase))
+                {
+                    return card;
+                }
+            }
+
+            throw new NoSuchElementException($"Product card '{productTitle}' was not found in catalog search results.");
+        }
+
+        private static void AssertAddButtonIsEnabled(IWebElement addBtn, string productTitle)
+        {
+            if (!addBtn.Enabled || addBtn.GetAttribute("disabled") != null)
+            {
+                throw new InvalidOperationException($"Add button for '{productTitle}' is disabled (product may be out of stock).");
+            }
+        }
 
         #endregion
     }

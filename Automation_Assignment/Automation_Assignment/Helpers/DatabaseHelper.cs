@@ -27,13 +27,29 @@ namespace Automation_Assignment.Helpers
         public int Stock { get; set; }
         public int CategoryId { get; set; }
         public string CategoryName { get; set; } = string.Empty;
+        public decimal DiscountPercentage { get; set; }
         public bool IsActive { get; set; }
+
+        public decimal ComputeExpectedLineTotal(int quantity) =>
+            Math.Round(Price * (1m - (DiscountPercentage / 100m)) * quantity, 2, MidpointRounding.AwayFromZero);
+    }
+
+    /// <summary>
+    /// Lightweight database DTO representing a persisted row in <c>"CartItems"</c> joined with <c>"Products"</c>.
+    /// </summary>
+    public class DbCartItemRecord
+    {
+        public int ProductId { get; set; }
+        public string ProductName { get; set; } = string.Empty;
+        public int Quantity { get; set; }
+        public decimal UnitPrice { get; set; }
+        public decimal DiscountPercentage { get; set; }
     }
 
     /// <summary>
     /// Encapsulates read-only PostgreSQL verification queries against <c>ecommerce_db</c>
     /// (Docker container <c>edushop_postgres</c> on host port <c>5433</c>) so UI assertions
-    /// can cross-check displayed products, counts, and categories against authoritative DB state.
+    /// can cross-check displayed products, counts, categories, and cart items against authoritative DB state.
     /// </summary>
     public static class DatabaseHelper
     {
@@ -90,7 +106,8 @@ namespace Automation_Assignment.Helpers
             string sql = filterByCategory
                 ? @"
                     SELECT p.""Id"", p.""Name"", p.""Price"", p.""Stock"",
-                           p.""CategoryId"", c.""Name"" AS ""CategoryName"", p.""IsActive""
+                           p.""CategoryId"", c.""Name"" AS ""CategoryName"",
+                           p.""DiscountPercentage"", p.""IsActive""
                     FROM ""Products"" p
                     INNER JOIN ""Categories"" c ON c.""Id"" = p.""CategoryId""
                     WHERE p.""IsActive"" = TRUE
@@ -99,7 +116,8 @@ namespace Automation_Assignment.Helpers
                     ORDER BY p.""Name"";"
                 : @"
                     SELECT p.""Id"", p.""Name"", p.""Price"", p.""Stock"",
-                           p.""CategoryId"", c.""Name"" AS ""CategoryName"", p.""IsActive""
+                           p.""CategoryId"", c.""Name"" AS ""CategoryName"",
+                           p.""DiscountPercentage"", p.""IsActive""
                     FROM ""Products"" p
                     INNER JOIN ""Categories"" c ON c.""Id"" = p.""CategoryId""
                     WHERE p.""IsActive"" = TRUE
@@ -127,7 +145,52 @@ namespace Automation_Assignment.Helpers
                     Stock = reader.GetInt32(3),
                     CategoryId = reader.GetInt32(4),
                     CategoryName = reader.GetString(5).Trim(),
-                    IsActive = reader.GetBoolean(6)
+                    DiscountPercentage = reader.GetDecimal(6),
+                    IsActive = reader.GetBoolean(7)
+                });
+            }
+
+            return results;
+        }
+
+        /// <summary>
+        /// Retrieves all persisted cart items for <paramref name="userEmail"/> from <c>"Carts"</c>
+        /// and <c>"CartItems"</c> joined with <c>"Products"</c>.
+        /// </summary>
+        public static List<DbCartItemRecord> GetPersistedCartItemsForUser(
+            string userEmail,
+            string connectionString = GlobalConstants.PostgresConnectionString)
+        {
+            const string sql = @"
+                SELECT ci.""ProductId"",
+                       p.""Name"",
+                       ci.""Quantity"",
+                       p.""Price"",
+                       p.""DiscountPercentage""
+                FROM ""CartItems"" ci
+                INNER JOIN ""Carts"" c ON c.""Id"" = ci.""CartId""
+                INNER JOIN ""AspNetUsers"" u ON u.""Id"" = c.""UserId""
+                INNER JOIN ""Products"" p ON p.""Id"" = ci.""ProductId""
+                WHERE LOWER(TRIM(u.""Email"")) = LOWER(TRIM(@email))
+                ORDER BY p.""Name"";";
+
+            var results = new List<DbCartItemRecord>();
+            using var conn = new NpgsqlConnection(connectionString);
+            conn.Open();
+
+            using var cmd = new NpgsqlCommand(sql, conn);
+            cmd.Parameters.AddWithValue("email", userEmail.Trim());
+
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                results.Add(new DbCartItemRecord
+                {
+                    ProductId = reader.GetInt32(0),
+                    ProductName = reader.GetString(1).Trim(),
+                    Quantity = reader.GetInt32(2),
+                    UnitPrice = reader.GetDecimal(3),
+                    DiscountPercentage = reader.GetDecimal(4)
                 });
             }
 

@@ -12,7 +12,8 @@ namespace Automation_Assignment.TestMethods
 {
     /// <summary>
     /// Unified adversarial, security, encoding, database-parity, and UI-hygiene stress audit across
-    /// SEL-01 (Login), SEL-02 (Registration), SEL-03 (Catalog &amp; Search), and SEL-04 (Category Filter).
+    /// SEL-01 (Login), SEL-02 (Registration), SEL-03 (Catalog &amp; Search), SEL-04 (Category Filter),
+    /// and SEL-05 (Add to Cart &amp; Stock/Quantity Boundaries).
     /// Collects all reproducible bugs without aborting early and exports them to
     /// <c>CatalogTestData.xlsx -> DiscoveredBugs</c>.
     /// </summary>
@@ -24,8 +25,9 @@ namespace Automation_Assignment.TestMethods
         [TestCategory("SEL-02")]
         [TestCategory("SEL-03")]
         [TestCategory("SEL-04")]
+        [TestCategory("SEL-05")]
         [TestCategory("AdversarialAudit")]
-        public void Audit_SEL01_To_SEL04_ForLoggableDefects()
+        public void Audit_SEL01_To_SEL05_ForLoggableDefects()
         {
             IWebDriver driver = ManageDriver.driver
                 ?? throw new InvalidOperationException("WebDriver is not initialized.");
@@ -33,6 +35,7 @@ namespace Automation_Assignment.TestMethods
             var registerPage = new RegisterPage(driver);
             var loginPage = new LoginPage(driver);
             var homePage = new HomePage(driver);
+            var cartPage = new CartPage(driver);
 
             var allDefects = new List<DiscoveredDefectRecord>();
 
@@ -60,7 +63,6 @@ namespace Automation_Assignment.TestMethods
                         return "Registration form became unresponsive or froze after input.";
                     }
 
-                    // Pure whitespace/control chars or 512/2048-char overflow in FirstName must not create an account
                     bool isInvalidOrOverflowName = string.IsNullOrWhiteSpace(vector.Payload)
                         || vector.Payload.Length > 100;
 
@@ -116,7 +118,7 @@ namespace Automation_Assignment.TestMethods
                 string.Empty,
                 actor.Email,
                 actor.Password,
-                "[AUDIT-SEL03/04]");
+                "[AUDIT-SEL03/04/05]");
 
             homePage.NavigateToHome(GlobalConstants.HomePageUrl);
             List<string> brokenImages = homePage.GetBrokenProductImageSources();
@@ -153,7 +155,6 @@ namespace Automation_Assignment.TestMethods
                         return "Hero search bar froze or disappeared after query.";
                     }
 
-                    // Whitespace-only query (VEC-08) is allowed to keep all products; all other probes must return 0
                     if (string.IsNullOrWhiteSpace(vector.Payload))
                     {
                         return null;
@@ -192,7 +193,6 @@ namespace Automation_Assignment.TestMethods
                         return "Category filter dropdown froze or disappeared after tampered option selection.";
                     }
 
-                    // Empty/whitespace payload maps to value="" ("All Categories"), which legitimately shows all products
                     if (string.IsNullOrWhiteSpace(vector.Payload))
                     {
                         return null;
@@ -209,6 +209,9 @@ namespace Automation_Assignment.TestMethods
                     return null;
                 }));
 
+            // 5. SEL-05 Audit: Out-of-stock DOM button bypass, stock-cap overflow, & min-quantity tampering
+            AuditCartResilience(driver, homePage, cartPage, actor.Email, allDefects);
+
             loginPage.LogoutIfPresent();
 
             // Re-number Bug IDs sequentially across all audited modules before exporting
@@ -217,7 +220,141 @@ namespace Automation_Assignment.TestMethods
                 allDefects[i].BugId = $"{GlobalConstants.BugIdPrefix}{i + 1:D2}";
             }
 
-            AdversarialAuditHelper.ExportAndAssertZeroDefects(allDefects, "SEL-01 to SEL-04 Stress Audit");
+            AdversarialAuditHelper.ExportAndAssertZeroDefects(allDefects, "SEL-01 to SEL-05 Stress Audit");
+        }
+
+        /// <summary>
+        /// Probes SEL-05 cart integrity against out-of-stock Add button DOM tampering,
+        /// inventory stock-cap overflow, and minimum-quantity decrement bypasses.
+        /// </summary>
+        private static void AuditCartResilience(
+            IWebDriver driver,
+            HomePage homePage,
+            CartPage cartPage,
+            string actorEmail,
+            List<DiscoveredDefectRecord> defects)
+        {
+            List<DbProductRecord> activeProducts = DatabaseHelper.GetActiveProductsByCategory(null);
+
+            cartPage.NavigateToCart();
+            cartPage.ClearCartIfNotEmpty();
+
+            // Probe A (CART-SEC-01): Force-enable disabled 'Add' button on an out-of-stock product (Stock == 0)
+            DbProductRecord? outOfStock = activeProducts.FirstOrDefault(p => p.IsActive && p.Stock <= 0);
+            if (outOfStock != null)
+            {
+                homePage.NavigateToHome();
+                homePage.ForceEnableAndClickAddByTitle(outOfStock.Name);
+
+                var wait = CommonMethods.CreateWait(driver, timeoutSeconds: 3);
+                try
+                {
+                    wait.Until(_ => DatabaseHelper.GetPersistedCartItemsForUser(actorEmail)
+                        .Any(c => string.Equals(c.ProductName, outOfStock.Name, StringComparison.OrdinalIgnoreCase)));
+                }
+                catch (WebDriverTimeoutException)
+                {
+                    // Expected when backend properly rejects out-of-stock add requests
+                }
+
+                List<DbCartItemRecord> dbCart = DatabaseHelper.GetPersistedCartItemsForUser(actorEmail);
+                if (dbCart.Any(c => string.Equals(c.ProductName, outOfStock.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    defects.Add(new DiscoveredDefectRecord
+                    {
+                        BugId = $"{GlobalConstants.BugIdPrefix}{defects.Count + 1:D2}",
+                        Module = "SEL-05 (ShoppingCart)",
+                        VectorId = "CART-SEC-01",
+                        Category = "OutOfStockServerBypass",
+                        PayloadPreview = $"Force-enabled Add click on '{outOfStock.Name}' (Stock={outOfStock.Stock})",
+                        ExpectedBehavior = "Backend must reject adding out-of-stock (Stock <= 0) items to CartItems",
+                        ActualSymptom = $"Out-of-stock product '{outOfStock.Name}' (Stock={outOfStock.Stock}) was persisted into PostgreSQL CartItems after DOM button re-enablement.",
+                        DetectedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+                    });
+                }
+
+                cartPage.NavigateToCart();
+                cartPage.ClearCartIfNotEmpty();
+            }
+
+            // Probe B & C (CART-SEC-02 & CART-SEC-03): Low-stock inventory cap & min-quantity decrement bypass
+            DbProductRecord? lowStockProduct = activeProducts
+                .Where(p => p.IsActive && p.Stock >= 1 && p.Stock <= 5)
+                .OrderBy(p => p.Stock)
+                .FirstOrDefault();
+
+            if (lowStockProduct != null)
+            {
+                homePage.NavigateToHome();
+                homePage.AddProductToCartByTitle(lowStockProduct.Name);
+
+                // Probe B: Force-click '-' at Quantity == 1
+                cartPage.NavigateToCart();
+                cartPage.ForceClickDecrementButton(lowStockProduct.Name);
+
+                RenderedCartItem? afterDecrement = cartPage.GetRenderedCartItems()
+                    .FirstOrDefault(i => string.Equals(i.Title, lowStockProduct.Name, StringComparison.OrdinalIgnoreCase));
+
+                if (afterDecrement != null && (afterDecrement.Quantity <= 0 || afterDecrement.LineTotalPrice <= 0m))
+                {
+                    defects.Add(new DiscoveredDefectRecord
+                    {
+                        BugId = $"{GlobalConstants.BugIdPrefix}{defects.Count + 1:D2}",
+                        Module = "SEL-05 (ShoppingCart)",
+                        VectorId = "CART-SEC-02",
+                        Category = "ZeroOrNegativeCartQuantity",
+                        PayloadPreview = $"Force-clicked '-' at Qty=1 on '{lowStockProduct.Name}'",
+                        ExpectedBehavior = "Cart line item quantity and line price must never drop to <= 0",
+                        ActualSymptom = $"Cart line item '{lowStockProduct.Name}' reached Quantity={afterDecrement.Quantity}, LineTotal=${afterDecrement.LineTotalPrice:F2}.",
+                        DetectedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+                    });
+                }
+
+                // Probe C: Increment up to Stock + 1 to verify stock cap enforcement
+                cartPage.NavigateToCart();
+                for (int step = 1; step < lowStockProduct.Stock; step++)
+                {
+                    if (cartPage.IsIncrementButtonEnabled(lowStockProduct.Name))
+                    {
+                        cartPage.IncrementProductQuantity(lowStockProduct.Name);
+                    }
+                }
+
+                if (cartPage.IsIncrementButtonEnabled(lowStockProduct.Name))
+                {
+                    try
+                    {
+                        cartPage.IncrementProductQuantity(lowStockProduct.Name);
+                    }
+                    catch
+                    {
+                        // Backend rejected exceeding stock cap
+                    }
+
+                    List<DbCartItemRecord> dbItems = DatabaseHelper.GetPersistedCartItemsForUser(actorEmail);
+                    DbCartItemRecord? exceeded = dbItems.FirstOrDefault(c =>
+                        string.Equals(c.ProductName, lowStockProduct.Name, StringComparison.OrdinalIgnoreCase) &&
+                        c.Quantity > lowStockProduct.Stock);
+
+                    if (exceeded != null)
+                    {
+                        defects.Add(new DiscoveredDefectRecord
+                        {
+                            BugId = $"{GlobalConstants.BugIdPrefix}{defects.Count + 1:D2}",
+                            Module = "SEL-05 (ShoppingCart)",
+                            VectorId = "CART-SEC-03",
+                            Category = "CartQuantityExceedsAvailableStock",
+                            PayloadPreview = $"Incremented '{lowStockProduct.Name}' beyond Stock={lowStockProduct.Stock}",
+                            ExpectedBehavior = $"Cart quantity must be capped at available stock ({lowStockProduct.Stock})",
+                            ActualSymptom = $"Cart persisted Quantity={exceeded.Quantity} for '{lowStockProduct.Name}' despite DB Stock={lowStockProduct.Stock}.",
+                            DetectedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+                        });
+                    }
+                }
+
+                cartPage.NavigateToCart();
+                cartPage.ClearCartIfNotEmpty();
+            }
         }
 
         /// <summary>
