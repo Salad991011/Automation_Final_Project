@@ -28,14 +28,14 @@ namespace Automation_Assignment.Data
 
         #region Reporting & TestData File Paths
 
-        public const string ReportFolderPath = @"C:\Users\ROG_ZEPHYRUS\Desktop\HTML Report";
-        public const string ScreenshotsFolderPath = @"C:\Users\ROG_ZEPHYRUS\Desktop\TestScreenshots";
+        // Resolves to the solution/project root directory (three levels above bin\Debug\net9.0-windows)
+        public static string ProjectRootPath => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\.."));
+        public static string ReportFolderPath => Path.Combine(ProjectRootPath, "Reports");
+        public static string ScreenshotsFolderPath => Path.Combine(ProjectRootPath, "Screenshots");
         public const string ReportFileName = "ExtentReport.html";
 
         public static string ReportFilePath => Path.Combine(ReportFolderPath, ReportFileName);
 
-        // Resolves to the solution/project root directory (three levels above bin\Debug\net9.0-windows)
-        public static string ProjectRootPath => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\.."));
         public static string TestDataFolderPath => Path.Combine(ProjectRootPath, "TestData");
         public static string UsersDataExcelPath => Path.Combine(TestDataFolderPath, "UsersData.xlsx");
         public static string CatalogDataExcelPath => Path.Combine(TestDataFolderPath, "CatalogTestData.xlsx");
@@ -139,6 +139,7 @@ namespace Automation_Assignment.Data
         };
 
         #endregion
+
         // PostgreSQL Database Verification (SEL-04 / SEL-05 / SEL-06)
         public const string PostgresConnectionString =
             "Host=localhost;Port=5433;Database=ecommerce_db;Username=postgres;Password=postgres123";
@@ -146,9 +147,15 @@ namespace Automation_Assignment.Data
         // Category Verification Sheet Constants (SEL-04)
         public const string CategoryFiltersSheetName = "CategoryFilters";
         public const string CategoryEntryIdPrefix = "CAT-";
+
         // Cart Verification Constants (SEL-05)
         public const string CartPageUrl = BaseUrl + "cart";
         public const string CartScenariosSheetName = "CartScenarios";
         public const string CartEntryIdPrefix = "CART-";
+
+        // Cart Quantity Validation Constants (SEL-06)
+        public const string ApiBaseUrl = "http://localhost:5000/api";
+        public const string CartQuantitiesSheetName = "CartQuantities";
+        public const string QuantityEntryIdPrefix = "QTY-";
     }
 }

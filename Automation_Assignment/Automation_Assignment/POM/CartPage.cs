@@ -22,6 +22,16 @@ namespace Automation_Assignment.POM
     }
 
     /// <summary>
+    /// Result returned by <see cref="CartPage.SendCartQuantityUpdateRequest"/> when probing
+    /// <c>PUT /api/cart/items/{productId}</c> with arbitrary boundary or invalid quantities.
+    /// </summary>
+    public class CartQuantityApiResponse
+    {
+        public int StatusCode { get; set; }
+        public string ResponseBody { get; set; } = string.Empty;
+    }
+
+    /// <summary>
     /// Page Object Model for the EduShop Shopping Cart page (<c>/cart</c>), encapsulating
     /// line-item scraping, quantity updates, item removal / cart clearing, boundary probe helpers,
     /// and Order Summary totals.
@@ -96,6 +106,29 @@ namespace Automation_Assignment.POM
         }
 
         /// <summary>
+        /// Steps the quantity of <paramref name="productTitle"/> up to <paramref name="targetQuantity"/>
+        /// using the <c>+</c> button, stopping early if the <c>+</c> button disables at stock limit.
+        /// </summary>
+        public void SetProductQuantityViaStepper(string productTitle, int targetQuantity)
+        {
+            if (targetQuantity < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(targetQuantity), "Stepper target quantity must be >= 1.");
+            }
+
+            RenderedCartItem current = GetRenderedCartItems()
+                .FirstOrDefault(i => string.Equals(i.Title, productTitle, StringComparison.OrdinalIgnoreCase))
+                ?? throw new NoSuchElementException($"Cart item '{productTitle}' not found on /cart.");
+
+            while (current.Quantity < targetQuantity && IsIncrementButtonEnabled(productTitle))
+            {
+                IncrementProductQuantity(productTitle);
+                current = GetRenderedCartItems()
+                    .First(i => string.Equals(i.Title, productTitle, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        /// <summary>
         /// Checks whether the <c>+</c> quantity button for <paramref name="productTitle"/> is currently enabled.
         /// </summary>
         public bool IsIncrementButtonEnabled(string productTitle)
@@ -106,19 +139,81 @@ namespace Automation_Assignment.POM
         }
 
         /// <summary>
+        /// Checks whether the <c>-</c> quantity button for <paramref name="productTitle"/> is currently enabled.
+        /// </summary>
+        public bool IsDecrementButtonEnabled(string productTitle)
+        {
+            IWebElement row = FindCartRowByProductTitle(productTitle);
+            IWebElement minusBtn = row.FindElement(By.XPath(".//div[contains(@class,'gap-2')]//button[1]"));
+            return minusBtn.Enabled && minusBtn.GetAttribute("disabled") == null;
+        }
+
+        /// <summary>
         /// Attempts to force-enable and click the <c>-</c> button on a quantity-1 item to verify
         /// client/server protection against zero or negative cart quantities.
         /// </summary>
         public void ForceClickDecrementButton(string productTitle)
         {
             IWebElement row = FindCartRowByProductTitle(productTitle);
-            IWebElement minusBtn = row.FindElement(By.XPath(".//div[contains(@class,'gap-2')]//button[normalize-space()='-']"));
+            IWebElement minusBtn = row.FindElement(By.XPath(".//div[contains(@class,'gap-2')]//button[1]"));
 
             ((IJavaScriptExecutor)Driver).ExecuteScript(@"
-                arguments[0].removeAttribute('disabled');
-                arguments[0].disabled = false;
-                arguments[0].click();
-            ", minusBtn);
+             arguments[0].removeAttribute('disabled');
+             arguments[0].disabled = false;
+             arguments[0].click();
+         ", minusBtn);
+        }
+
+        /// <summary>
+        /// Sends an authenticated <c>PUT /api/cart/items/{productId}</c> request with
+        /// <c>{ "quantity": requestedQuantity }</c> using the active browser session's bearer token
+        /// so SEL-06 can verify server-side rejection of zero, negative, and over-stock quantities.
+        /// </summary>
+        public CartQuantityApiResponse SendCartQuantityUpdateRequest(int productId, int requestedQuantity)
+        {
+            string url = $"{GlobalConstants.ApiBaseUrl}/cart/items/{productId}";
+            object? rawResult = ((IJavaScriptExecutor)Driver).ExecuteAsyncScript(@"
+                const endpoint = arguments[0];
+                const qty = arguments[1];
+                const done = arguments[arguments.length - 1];
+
+                const findToken = (storage) => {
+                    for (let i = 0; i < storage.length; i++) {
+                        const val = storage.getItem(storage.key(i));
+                        if (val && /^eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$/.test(val.replace(/^""|""$/g, ''))) {
+                            return val.replace(/^""|""$/g, '');
+                        }
+                    }
+                    return null;
+                };
+
+                const token = findToken(localStorage) || findToken(sessionStorage);
+                const headers = { 'Content-Type': 'application/json' };
+                if (token) {
+                    headers['Authorization'] = 'Bearer ' + token;
+                }
+
+                fetch(endpoint, {
+                    method: 'PUT',
+                    headers: headers,
+                    credentials: 'include',
+                    body: JSON.stringify({ quantity: qty })
+                })
+                .then(async res => {
+                    const text = await res.text();
+                    done({ status: res.status, body: text });
+                })
+                .catch(err => done({ status: 0, body: String(err) }));
+            ", url, requestedQuantity);
+
+            if (rawResult is IReadOnlyDictionary<string, object> dict)
+            {
+                int status = dict.TryGetValue("status", out object? s) ? Convert.ToInt32(s) : 0;
+                string body = dict.TryGetValue("body", out object? b) ? b?.ToString() ?? string.Empty : string.Empty;
+                return new CartQuantityApiResponse { StatusCode = status, ResponseBody = body };
+            }
+
+            return new CartQuantityApiResponse();
         }
 
         /// <summary>

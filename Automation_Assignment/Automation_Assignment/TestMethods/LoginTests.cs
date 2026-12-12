@@ -23,55 +23,84 @@ namespace Automation_Assignment.TestMethods
         [TestCategory("SEL-02")]
         public void SEL01_DataDrivenLoginFromLoginTestCasesSheet()
         {
-            // Arrange: Auto-seed registered users if UsersData.xlsx is missing or empty
-            EnsureLoginCredentialsAvailable();
+            ExtentReportManager.CreateTest(
+                nameof(SEL01_DataDrivenLoginFromLoginTestCasesSheet),
+                "Executes positive and negative login scenarios from UsersData.xlsx -> LoginTestCases and verifies home redirect or validation feedback.");
 
-            List<LoginTestCaseRecord> testCases = LoginAssistant.RefreshAndGetLoginTestCases(validSelectionCount: 3);
-            Assert.IsTrue(testCases.Count > 0, "Expected login test cases in LoginTestCases sheet.");
+            string activeCaseId = nameof(SEL01_DataDrivenLoginFromLoginTestCasesSheet);
+            string activeCaseTag = $"[{nameof(SEL01_DataDrivenLoginFromLoginTestCasesSheet)}]";
 
-            var loginPage = new LoginPage(ManageDriver.driver);
-
-            // Act & Assert: Execute every positive and negative test row from LoginTestCases
-            foreach (LoginTestCaseRecord testCase in testCases)
+            try
             {
-                if (string.IsNullOrWhiteSpace(testCase.CaseName) &&
-                    string.IsNullOrWhiteSpace(testCase.Email) &&
-                    string.IsNullOrWhiteSpace(testCase.Password))
+                // Arrange: Auto-seed registered users if UsersData.xlsx is missing or empty
+                EnsureLoginCredentialsAvailable();
+
+                List<LoginTestCaseRecord> testCases = LoginAssistant.RefreshAndGetLoginTestCases(validSelectionCount: 3);
+                Assert.IsTrue(testCases.Count > 0, "Expected login test cases in LoginTestCases sheet.");
+
+                ExtentReportManager.LogInfo($"Loaded {testCases.Count} LoginTestCases row(s) from UsersData.xlsx.");
+
+                var loginPage = new LoginPage(ManageDriver.driver);
+
+                // Act & Assert: Execute every positive and negative test row from LoginTestCases
+                foreach (LoginTestCaseRecord testCase in testCases)
                 {
-                    continue;
+                    if (string.IsNullOrWhiteSpace(testCase.CaseName) &&
+                        string.IsNullOrWhiteSpace(testCase.Email) &&
+                        string.IsNullOrWhiteSpace(testCase.Password))
+                    {
+                        continue;
+                    }
+
+                    activeCaseId = string.IsNullOrWhiteSpace(testCase.EntryId) ? testCase.CaseName : testCase.EntryId;
+                    activeCaseTag = string.IsNullOrWhiteSpace(testCase.SourceUserEntryId)
+                        ? $"[{testCase.EntryId}] {testCase.CaseName}"
+                        : $"[{testCase.EntryId} | {testCase.SourceUserEntryId}] {testCase.CaseName}";
+
+                    ExtentReportManager.LogInfo(
+                        $"Starting {activeCaseTag} -> Email='{testCase.Email}', ExpectedResultType={testCase.ExpectedResultType}, ExpectedMessage='{testCase.ExpectedMessage}'");
+
+                    bool isSuccessCase = testCase.ExpectedResultType.Equals("Success", StringComparison.OrdinalIgnoreCase);
+
+                    if (isSuccessCase)
+                    {
+                        Assert.IsFalse(
+                            string.IsNullOrWhiteSpace(testCase.Email) || string.IsNullOrWhiteSpace(testCase.Password),
+                            $"{activeCaseTag} failed: 'Success' test case is missing Email or Password in LoginTestCases.");
+                    }
+
+                    loginPage.LogoutIfPresent();
+                    loginPage.NavigateToLogin();
+                    loginPage.LoginAs(testCase.Email, testCase.Password);
+
+                    if (isSuccessCase)
+                    {
+                        Assert.IsTrue(
+                            loginPage.IsRedirectedToHome(),
+                            $"{activeCaseTag} failed: expected redirect to '{GlobalConstants.HomePageUrl}' for '{testCase.Email}', actual URL: '{ManageDriver.driver?.Url}'.");
+
+                        ExtentReportManager.LogInfo($"{activeCaseTag} redirected to '{ManageDriver.driver?.Url}' as expected.");
+                    }
+                    else
+                    {
+                        AssertNegativeLoginCase(loginPage, testCase, activeCaseTag);
+                    }
+
+                    ExtentReportManager.LogPass($"{activeCaseTag} passed.");
                 }
 
-                string caseTag = string.IsNullOrWhiteSpace(testCase.SourceUserEntryId)
-                    ? $"[{testCase.EntryId}] {testCase.CaseName}"
-                    : $"[{testCase.EntryId} | {testCase.SourceUserEntryId}] {testCase.CaseName}";
-
-                bool isSuccessCase = testCase.ExpectedResultType.Equals("Success", StringComparison.OrdinalIgnoreCase);
-
-                if (isSuccessCase)
-                {
-                    Assert.IsFalse(
-                        string.IsNullOrWhiteSpace(testCase.Email) || string.IsNullOrWhiteSpace(testCase.Password),
-                        $"{caseTag} failed: 'Success' test case is missing Email or Password in LoginTestCases.");
-                }
-
+                // Ensure clean logout so no active session leaks into subsequent test suites
                 loginPage.LogoutIfPresent();
-                loginPage.NavigateToLogin();
-                loginPage.LoginAs(testCase.Email, testCase.Password);
-
-                if (isSuccessCase)
-                {
-                    Assert.IsTrue(
-                        loginPage.IsRedirectedToHome(),
-                        $"{caseTag} failed: expected redirect to '{GlobalConstants.HomePageUrl}' for '{testCase.Email}', actual URL: '{ManageDriver.driver?.Url}'.");
-                }
-                else
-                {
-                    AssertNegativeLoginCase(loginPage, testCase, caseTag);
-                }
+                ExtentReportManager.LogPass("SEL-01 completed all LoginTestCases scenarios successfully.");
             }
-
-            // Ensure clean logout so no active session leaks into subsequent test suites
-            loginPage.LogoutIfPresent();
+            catch (Exception ex)
+            {
+                ExtentReportManager.LogFailureWithScreenshot(
+                    ManageDriver.driver,
+                    activeCaseId,
+                    $"{activeCaseTag} failed: {ex.GetType().Name} - {ex.Message}");
+                throw;
+            }
         }
 
         private static void EnsureLoginCredentialsAvailable()
@@ -81,6 +110,7 @@ namespace Automation_Assignment.TestMethods
                 return;
             }
 
+            ExtentReportManager.LogInfo("UsersData.xlsx missing or empty; seeding credentials via SEL-02.");
             new RegistrationTests().SEL02_RegisterCustomersFromRegisteredUsersSheet();
         }
 
@@ -124,6 +154,9 @@ namespace Automation_Assignment.TestMethods
                     matchesAlert || matchesInline,
                     $"{caseTag} message mismatch. Expected containing '{testCase.ExpectedMessage}'. Alert: '{alertError}' | Inline: '{inlineFeedback}'.");
             }
+
+            ExtentReportManager.LogInfo(
+                $"{caseTag} stayed on login page; Alert='{alertError}' | Inline='{inlineFeedback}'.");
         }
     }
 }

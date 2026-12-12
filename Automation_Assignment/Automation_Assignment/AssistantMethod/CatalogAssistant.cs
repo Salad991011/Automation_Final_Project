@@ -2,6 +2,9 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
 using Automation_Assignment.Data;
 using Automation_Assignment.Helpers;
 using ClosedXML.Excel;
@@ -225,19 +228,62 @@ namespace Automation_Assignment.AssistantMethod
 
         /// <summary>
         /// Returns active customer credentials from <c>UsersData.xlsx</c> (<c>IsCurrentlyUsed = true</c>),
-        /// falling back to any valid saved credentials if none are flagged active.
+        /// falling back to any saved credentials, or automatically registering and saving fresh customer
+        /// accounts when <c>UsersData.xlsx</c> is empty or wiped.
         /// </summary>
         public static List<LoginCredentialRecord> EnsureAndGetActiveUsers()
         {
             List<LoginCredentialRecord> existingUsers = TryReadUsersFromLoginInfo();
             if (existingUsers.Count == 0)
             {
-                throw new InvalidOperationException(
-                    "No registered customer credentials found in UsersData.xlsx. Run SEL-02 (Registration) first.");
+                existingUsers = SeedAndRegisterFallbackUsers();
             }
 
             List<LoginCredentialRecord> active = existingUsers.Where(u => u.IsCurrentlyUsed).ToList();
             return active.Count > 0 ? active : existingUsers;
+        }
+
+        private static List<LoginCredentialRecord> SeedAndRegisterFallbackUsers()
+        {
+            List<RegistrationUserRecord> candidates = RegistrationAssistant.GenerateAndSaveUniqueUsers(count: 2);
+            var verified = new List<RegistrationUserRecord>();
+            string lastFailure = string.Empty;
+
+            using var http = new HttpClient();
+            string registerEndpoint = $"{GlobalConstants.ApiBaseUrl}/auth/register";
+
+            foreach (RegistrationUserRecord user in candidates)
+            {
+                string json = JsonSerializer.Serialize(new
+                {
+                    firstName = user.FirstName,
+                    lastName = user.LastName,
+                    email = user.Email,
+                    password = user.Password,
+                    confirmPassword = user.ConfirmPassword
+                });
+
+                using var content = new StringContent(json, Encoding.UTF8, "application/json");
+                using HttpResponseMessage response = http.PostAsync(registerEndpoint, content).GetAwaiter().GetResult();
+                if (response.IsSuccessStatusCode)
+                {
+                    verified.Add(user);
+                }
+                else
+                {
+                    string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    lastFailure = $"HTTP {(int)response.StatusCode} ({response.StatusCode}): {body}";
+                }
+            }
+
+            if (verified.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"UsersData.xlsx had no credentials and automatic API seeding to {registerEndpoint} failed ({lastFailure}).");
+            }
+
+            RegistrationAssistant.SaveVerifiedLoginInfos(verified);
+            return TryReadUsersFromLoginInfo();
         }
 
         /// <summary>
@@ -406,16 +452,46 @@ namespace Automation_Assignment.AssistantMethod
                 return new List<LoginCredentialRecord>();
             }
 
-            try
-            {
-                return RegistrationAssistant.GetAllLoginCredentials()
-                    .Where(c => !string.IsNullOrWhiteSpace(c.Email) && !string.IsNullOrWhiteSpace(c.Password))
-                    .ToList();
-            }
-            catch
+            using var stream = new FileStream(
+                GlobalConstants.UsersDataExcelPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite);
+            using var workbook = new XLWorkbook(stream);
+
+            if (!workbook.TryGetWorksheet(RegistrationAssistant.LoginInfoSheet, out IXLWorksheet? sheet) || sheet == null)
             {
                 return new List<LoginCredentialRecord>();
             }
+
+            int lastRow = sheet.LastRowUsed()?.RowNumber() ?? 1;
+            var users = new List<LoginCredentialRecord>();
+
+            for (int row = 2; row <= lastRow; row++)
+            {
+                string email = sheet.Cell(row, 3).GetString().Trim();
+                string password = sheet.Cell(row, 4).GetString().Trim();
+                if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(password))
+                {
+                    continue;
+                }
+
+                IXLCell activeCell = sheet.Cell(row, 5);
+                bool isCurrentlyUsed = activeCell.DataType == XLDataType.Boolean
+                    ? activeCell.GetBoolean()
+                    : bool.TryParse(activeCell.GetString().Trim(), out bool parsed) && parsed;
+
+                users.Add(new LoginCredentialRecord
+                {
+                    EntryId = sheet.Cell(row, 1).GetString().Trim(),
+                    UserName = sheet.Cell(row, 2).GetString().Trim(),
+                    Email = email,
+                    Password = password,
+                    IsCurrentlyUsed = isCurrentlyUsed
+                });
+            }
+
+            return users;
         }
 
         #endregion

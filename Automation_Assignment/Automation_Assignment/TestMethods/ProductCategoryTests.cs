@@ -21,69 +21,100 @@ namespace Automation_Assignment.TestMethods
         [TestCategory("SEL-04")]
         public void SEL04_VerifyProductCategoriesAndCompareAgainstDatabase()
         {
-            // Arrange: Query authoritative active categories from PostgreSQL and persist CAT-xx cases
-            List<DbCategorySummary> dbCategories = DatabaseHelper.GetActiveCategoriesWithCounts();
-            Assert.IsTrue(
-                dbCategories.Count > 0,
-                "Expected at least one active category in PostgreSQL 'Categories' table.");
+            ExtentReportManager.CreateTest(
+                nameof(SEL04_VerifyProductCategoriesAndCompareAgainstDatabase),
+                "Verifies CategoryFilters (CAT-xx) dropdown parity, category badges, pagination counts, and PostgreSQL product sets.");
 
-            List<CategoryFilterRecord> categoryCases = CatalogAssistant.GenerateAndGetCategoryCases(dbCategories);
-            Assert.IsTrue(
-                categoryCases.Count > 0,
-                "Expected category test cases in CatalogTestData.xlsx -> CategoryFilters.");
+            string activeCaseId = nameof(SEL04_VerifyProductCategoriesAndCompareAgainstDatabase);
+            string activeCaseTag = $"[{nameof(SEL04_VerifyProductCategoriesAndCompareAgainstDatabase)}]";
 
-            var loginPage = new LoginPage(ManageDriver.driver);
-            var homePage = new HomePage(ManageDriver.driver);
-            string activeEmail = string.Empty;
-
-            // Step 1: Verify UI Category dropdown options & counts match PostgreSQL before filtering
-            CategoryFilterRecord initialActor = categoryCases.First();
-            activeEmail = TestSessionHelper.EnsureAuthenticatedActor(
-                ManageDriver.driver!,
-                loginPage,
-                activeEmail,
-                initialActor.ActorEmail,
-                initialActor.ActorPassword,
-                "[SEL-04 | DropdownParity]");
-
-            homePage.NavigateToHome();
-            AssertDropdownOptionsMatchDatabase(homePage, dbCategories);
-
-            // Step 2: Execute each category filter row and compare displayed products against PostgreSQL
-            foreach (CategoryFilterRecord testCase in categoryCases)
+            try
             {
-                string caseTag = $"[{testCase.EntryId} | {testCase.ActorCredentialId} | {testCase.CaseType}]";
+                // Arrange: Query authoritative active categories from PostgreSQL and persist CAT-xx cases
+                List<DbCategorySummary> dbCategories = DatabaseHelper.GetActiveCategoriesWithCounts();
+                Assert.IsTrue(
+                    dbCategories.Count > 0,
+                    "Expected at least one active category in PostgreSQL 'Categories' table.");
 
+                List<CategoryFilterRecord> categoryCases = CatalogAssistant.GenerateAndGetCategoryCases(dbCategories);
+                Assert.IsTrue(
+                    categoryCases.Count > 0,
+                    "Expected category test cases in CatalogTestData.xlsx -> CategoryFilters.");
+
+                ExtentReportManager.LogInfo(
+                    $"Loaded {categoryCases.Count} CategoryFilters row(s) across {dbCategories.Count} active DB category(ies).");
+
+                var loginPage = new LoginPage(ManageDriver.driver);
+                var homePage = new HomePage(ManageDriver.driver);
+                string activeEmail = string.Empty;
+
+                // Step 1: Verify UI Category dropdown options & counts match PostgreSQL before filtering
+                activeCaseId = "DropdownParity";
+                activeCaseTag = "[SEL-04 | DropdownParity]";
+
+                CategoryFilterRecord initialActor = categoryCases.First();
                 activeEmail = TestSessionHelper.EnsureAuthenticatedActor(
                     ManageDriver.driver!,
                     loginPage,
                     activeEmail,
-                    testCase.ActorEmail,
-                    testCase.ActorPassword,
-                    caseTag);
+                    initialActor.ActorEmail,
+                    initialActor.ActorPassword,
+                    activeCaseTag);
 
                 homePage.NavigateToHome();
+                AssertDropdownOptionsMatchDatabase(homePage, dbCategories);
+                ExtentReportManager.LogPass($"{activeCaseTag} verified dropdown options and counts match PostgreSQL.");
 
-                // If testing AllCategoriesReset, select a specific category first so the reset transition is exercised
-                if (testCase.CaseType.Equals("AllCategoriesReset", StringComparison.OrdinalIgnoreCase))
+                // Step 2: Execute each category filter row and compare displayed products against PostgreSQL
+                foreach (CategoryFilterRecord testCase in categoryCases)
                 {
-                    homePage.SelectCategoryByValue(dbCategories.First().Name);
-                    homePage.WaitForCategoryFilterSettled(string.Empty, dbCategories.First().ActiveProductCount);
+                    activeCaseId = testCase.EntryId;
+                    activeCaseTag = $"[{testCase.EntryId} | {testCase.ActorCredentialId} | {testCase.CaseType}]";
+
+                    ExtentReportManager.LogInfo(
+                        $"Starting {activeCaseTag} -> Category='{testCase.CategoryValue}', ExpectedDbCount={testCase.ExpectedDbProductCount}");
+
+                    activeEmail = TestSessionHelper.EnsureAuthenticatedActor(
+                        ManageDriver.driver!,
+                        loginPage,
+                        activeEmail,
+                        testCase.ActorEmail,
+                        testCase.ActorPassword,
+                        activeCaseTag);
+
+                    homePage.NavigateToHome();
+
+                    // If testing AllCategoriesReset, select a specific category first so the reset transition is exercised
+                    if (testCase.CaseType.Equals("AllCategoriesReset", StringComparison.OrdinalIgnoreCase))
+                    {
+                        homePage.SelectCategoryByValue(dbCategories.First().Name);
+                        homePage.WaitForCategoryFilterSettled(string.Empty, dbCategories.First().ActiveProductCount);
+                    }
+
+                    string beforeCounter = homePage.GetCounterRawText();
+                    homePage.SelectCategoryByValue(testCase.CategoryValue);
+                    homePage.WaitForCategoryFilterSettled(beforeCounter, testCase.ExpectedDbProductCount);
+
+                    Assert.IsTrue(
+                        homePage.IsCategoryDropdownResponsiveAndIntact(),
+                        $"{activeCaseTag} failed: Category dropdown became unresponsive after selecting '{testCase.CategoryValue}'.");
+
+                    AssertCategoryResultsMatchDatabase(homePage, testCase, activeCaseTag);
+                    ExtentReportManager.LogPass($"{activeCaseTag} passed.");
                 }
 
-                string beforeCounter = homePage.GetCounterRawText();
-                homePage.SelectCategoryByValue(testCase.CategoryValue);
-                homePage.WaitForCategoryFilterSettled(beforeCounter, testCase.ExpectedDbProductCount);
-
-                Assert.IsTrue(
-                    homePage.IsCategoryDropdownResponsiveAndIntact(),
-                    $"{caseTag} failed: Category dropdown became unresponsive after selecting '{testCase.CategoryValue}'.");
-
-                AssertCategoryResultsMatchDatabase(homePage, testCase, caseTag);
+                // Ensure clean logout so no active session leaks into subsequent test suites
+                loginPage.LogoutIfPresent();
+                ExtentReportManager.LogPass("SEL-04 completed all CategoryFilters scenarios successfully.");
             }
-
-            // Ensure clean logout so no active session leaks into subsequent test suites
-            loginPage.LogoutIfPresent();
+            catch (Exception ex)
+            {
+                ExtentReportManager.LogFailureWithScreenshot(
+                    ManageDriver.driver,
+                    activeCaseId,
+                    $"{activeCaseTag} failed: {ex.GetType().Name} - {ex.Message}");
+                throw;
+            }
         }
 
         private static void AssertDropdownOptionsMatchDatabase(
@@ -118,6 +149,9 @@ namespace Automation_Assignment.TestMethods
                         $"Dropdown label count mismatch for '{dbCat.Name}': UI label '{matchingOpt.Label}' vs DB active count {dbCat.ActiveProductCount}.");
                 }
             }
+
+            ExtentReportManager.LogInfo(
+                $"Dropdown parity verified for categories: {string.Join(", ", dbCategories.Select(c => $"{c.Name} ({c.ActiveProductCount})"))}");
         }
 
         private static void AssertCategoryResultsMatchDatabase(
@@ -203,6 +237,9 @@ namespace Automation_Assignment.TestMethods
                     missingDbProducts.Count,
                     $"{caseTag} missing active DB products after 'All Categories' reset: {string.Join(", ", missingDbProducts)}");
             }
+
+            ExtentReportManager.LogInfo(
+                $"{caseTag} verified UI cards={displayedCards.Count}, DB active products={expectedDbProducts.Count}, Counter={reportedCounter}.");
         }
     }
 }

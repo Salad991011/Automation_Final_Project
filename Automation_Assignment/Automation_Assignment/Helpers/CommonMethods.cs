@@ -192,7 +192,11 @@ namespace Automation_Assignment.Helpers
 
                 Directory.CreateDirectory(GlobalConstants.ScreenshotsFolderPath);
 
-                string safeLabel = string.IsNullOrWhiteSpace(label) ? "screenshot" : label.Trim();
+                string sanitized = new string((label ?? "screenshot")
+                    .Select(ch => char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' ? ch : '_')
+                    .ToArray()).Trim('_');
+                string safeLabel = string.IsNullOrWhiteSpace(sanitized) ? "screenshot" : sanitized;
+
                 Screenshot screenshot = screenshotDriver.GetScreenshot();
                 string screenshotFilePath = Path.Combine(
                     GlobalConstants.ScreenshotsFolderPath,

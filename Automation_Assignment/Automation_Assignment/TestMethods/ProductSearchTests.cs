@@ -21,50 +21,81 @@ namespace Automation_Assignment.TestMethods
         [TestCategory("SEL-03")]
         public void SEL03_DataDrivenProductSearchWithEdgeAndOverflowCases()
         {
-            var loginPage = new LoginPage(ManageDriver.driver);
-            var homePage = new HomePage(ManageDriver.driver);
+            ExtentReportManager.CreateTest(
+                nameof(SEL03_DataDrivenProductSearchWithEdgeAndOverflowCases),
+                "Executes SearchKeywords (SRC-xx) positive, punctuation boundary, and negative/overflow queries and verifies rendered cards and counters.");
 
-            // Arrange: Scrape live product titles and build dynamic search cases in CatalogTestData.xlsx
-            homePage.NavigateToHome();
-            List<string> liveTitles = homePage.GetLiveCatalogProductTitles();
+            string activeCaseId = nameof(SEL03_DataDrivenProductSearchWithEdgeAndOverflowCases);
+            string activeCaseTag = $"[{nameof(SEL03_DataDrivenProductSearchWithEdgeAndOverflowCases)}]";
 
-            List<SearchKeywordRecord> searchCases = CatalogAssistant.GenerateAndGetSearchKeywords(
-                randomProductCount: 3,
-                liveCatalogTitles: liveTitles);
-
-            Assert.IsTrue(
-                searchCases.Count > 0,
-                "Expected search test cases in CatalogTestData.xlsx -> SearchKeywords.");
-
-            string activeEmail = string.Empty;
-
-            // Act & Assert: Authenticate assigned actor per row and verify search behavior
-            foreach (SearchKeywordRecord testCase in searchCases)
+            try
             {
-                string caseTag = $"[{testCase.EntryId} | {testCase.ActorCredentialId} | {testCase.CaseType}]";
+                var loginPage = new LoginPage(ManageDriver.driver);
+                var homePage = new HomePage(ManageDriver.driver);
 
-                activeEmail = TestSessionHelper.EnsureAuthenticatedActor(
-                    ManageDriver.driver!,
-                    loginPage,
-                    activeEmail,
-                    testCase.ActorEmail,
-                    testCase.ActorPassword,
-                    caseTag);
-
+                // Arrange: Scrape live product titles and build dynamic search cases in CatalogTestData.xlsx
                 homePage.NavigateToHome();
-                string beforeCounter = homePage.GetCounterRawText();
-                homePage.SearchProduct(testCase.Keyword);
-                homePage.WaitForSearchSettled(testCase.ExpectedResultType, beforeCounter);
+                List<string> liveTitles = homePage.GetLiveCatalogProductTitles();
+
+                List<SearchKeywordRecord> searchCases = CatalogAssistant.GenerateAndGetSearchKeywords(
+                    randomProductCount: 3,
+                    liveCatalogTitles: liveTitles);
 
                 Assert.IsTrue(
-                    homePage.IsSearchBarResponsiveAndIntact(),
-                    $"{caseTag} failed: search bar became unresponsive or missing after query.");
+                    searchCases.Count > 0,
+                    "Expected search test cases in CatalogTestData.xlsx -> SearchKeywords.");
 
-                AssertSearchOutcome(homePage, testCase, caseTag);
+                ExtentReportManager.LogInfo(
+                    $"Scraped {liveTitles.Count} live title(s) and generated {searchCases.Count} SearchKeywords row(s).");
+
+                string activeEmail = string.Empty;
+
+                // Act & Assert: Authenticate assigned actor per row and verify search behavior
+                foreach (SearchKeywordRecord testCase in searchCases)
+                {
+                    activeCaseId = testCase.EntryId;
+                    activeCaseTag = $"[{testCase.EntryId} | {testCase.ActorCredentialId} | {testCase.CaseType}]";
+
+                    string keywordPreview = testCase.Keyword.Length > 40
+                        ? $"{testCase.Keyword[..40]}... (len={testCase.Keyword.Length})"
+                        : testCase.Keyword;
+
+                    ExtentReportManager.LogInfo(
+                        $"Starting {activeCaseTag} -> Keyword='{keywordPreview}', ExpectedResultType={testCase.ExpectedResultType}");
+
+                    activeEmail = TestSessionHelper.EnsureAuthenticatedActor(
+                        ManageDriver.driver!,
+                        loginPage,
+                        activeEmail,
+                        testCase.ActorEmail,
+                        testCase.ActorPassword,
+                        activeCaseTag);
+
+                    homePage.NavigateToHome();
+                    string beforeCounter = homePage.GetCounterRawText();
+                    homePage.SearchProduct(testCase.Keyword);
+                    homePage.WaitForSearchSettled(testCase.ExpectedResultType, beforeCounter);
+
+                    Assert.IsTrue(
+                        homePage.IsSearchBarResponsiveAndIntact(),
+                        $"{activeCaseTag} failed: search bar became unresponsive or missing after query.");
+
+                    AssertSearchOutcome(homePage, testCase, activeCaseTag);
+                    ExtentReportManager.LogPass($"{activeCaseTag} passed.");
+                }
+
+                // Ensure clean logout so no active session leaks into subsequent test suites
+                loginPage.LogoutIfPresent();
+                ExtentReportManager.LogPass("SEL-03 completed all SearchKeywords scenarios successfully.");
             }
-
-            // Ensure clean logout so no active session leaks into subsequent test suites
-            loginPage.LogoutIfPresent();
+            catch (Exception ex)
+            {
+                ExtentReportManager.LogFailureWithScreenshot(
+                    ManageDriver.driver,
+                    activeCaseId,
+                    $"{activeCaseTag} failed: {ex.GetType().Name} - {ex.Message}");
+                throw;
+            }
         }
 
         private static void AssertSearchOutcome(HomePage homePage, SearchKeywordRecord testCase, string caseTag)
@@ -92,6 +123,9 @@ namespace Automation_Assignment.TestMethods
                 Assert.IsTrue(
                     matchesKeyword,
                     $"{caseTag} failed: none of the {displayedCards} displayed cards contained '{testCase.Keyword}'.");
+
+                ExtentReportManager.LogInfo(
+                    $"{caseTag} verified {displayedCards} matching card(s) (Counter={reportedCount}) for '{testCase.Keyword}'.");
             }
             else if (testCase.ExpectedResultType.Equals("Empty", StringComparison.OrdinalIgnoreCase))
             {
@@ -112,12 +146,18 @@ namespace Automation_Assignment.TestMethods
                 Assert.IsTrue(
                     statusMessage.Contains(GlobalConstants.ZeroProductsFoundMessage, StringComparison.OrdinalIgnoreCase),
                     $"{caseTag} failed: expected '{GlobalConstants.ZeroProductsFoundMessage}' message, actual: '{statusMessage}'.");
+
+                ExtentReportManager.LogInfo(
+                    $"{caseTag} verified empty result (Cards=0, Counter={reportedCount}, Status='{statusMessage}').");
             }
             else
             {
                 Assert.IsTrue(
                     displayedCards >= 0,
                     $"{caseTag} failed: invalid product card state after whitespace query.");
+
+                ExtentReportManager.LogInfo(
+                    $"{caseTag} verified whitespace/safe state (Cards={displayedCards}, Counter={reportedCount}).");
             }
         }
     }

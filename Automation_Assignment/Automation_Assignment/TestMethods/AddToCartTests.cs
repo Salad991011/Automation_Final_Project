@@ -21,106 +21,133 @@ namespace Automation_Assignment.TestMethods
         [TestCategory("SEL-05")]
         public void SEL05_AddProductToCartAndVerifyCountsAndPrices()
         {
-            // Arrange: Load authoritative active products from PostgreSQL and persist CART-xx scenarios
-            List<DbProductRecord> activeDbProducts = DatabaseHelper.GetActiveProductsByCategory(null);
-            Assert.IsTrue(
-                activeDbProducts.Count >= 2,
-                "Expected at least 2 active products in PostgreSQL 'Products' table for SEL-05.");
+            ExtentReportManager.CreateTest(
+                nameof(SEL05_AddProductToCartAndVerifyCountsAndPrices),
+                "Verifies CartScenarios (CART-xx) add-to-cart counts, line/order totals, out-of-stock guards, and PostgreSQL CartItems persistence.");
 
-            var productLookup = activeDbProducts
-                .GroupBy(p => p.Name.Trim(), StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(
-                    g => g.Key,
-                    g => g.OrderByDescending(p => p.Stock).ThenByDescending(p => p.Id).First(),
-                    StringComparer.OrdinalIgnoreCase);
+            string activeCaseId = nameof(SEL05_AddProductToCartAndVerifyCountsAndPrices);
+            string activeCaseTag = $"[{nameof(SEL05_AddProductToCartAndVerifyCountsAndPrices)}]";
 
-            List<CartScenarioRecord> scenarios = CartAssistant.GenerateAndGetCartScenarios(activeDbProducts);
-            Assert.IsTrue(
-                scenarios.Count > 0,
-                "Expected cart test scenarios in CatalogTestData.xlsx -> CartScenarios.");
-
-            var loginPage = new LoginPage(ManageDriver.driver);
-            var homePage = new HomePage(ManageDriver.driver);
-            var cartPage = new CartPage(ManageDriver.driver);
-            string activeEmail = string.Empty;
-
-            foreach (CartScenarioRecord scenario in scenarios)
+            try
             {
-                string caseTag = $"[{scenario.EntryId} | {scenario.ActorCredentialId} | {scenario.CaseType}]";
+                // Arrange: Load authoritative active products from PostgreSQL and persist CART-xx scenarios
+                List<DbProductRecord> activeDbProducts = DatabaseHelper.GetActiveProductsByCategory(null);
+                Assert.IsTrue(
+                    activeDbProducts.Count >= 2,
+                    "Expected at least 2 active products in PostgreSQL 'Products' table for SEL-05.");
 
-                activeEmail = TestSessionHelper.EnsureAuthenticatedActor(
-                    ManageDriver.driver!,
-                    loginPage,
-                    activeEmail,
-                    scenario.ActorEmail,
-                    scenario.ActorPassword,
-                    caseTag);
+                var productLookup = activeDbProducts
+                    .GroupBy(p => p.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => g.OrderByDescending(p => p.Stock).ThenByDescending(p => p.Id).First(),
+                        StringComparer.OrdinalIgnoreCase);
 
-                // Start every scenario from a clean empty cart so counts and totals are deterministic
-                cartPage.NavigateToCart();
-                cartPage.ClearCartIfNotEmpty();
+                List<CartScenarioRecord> scenarios = CartAssistant.GenerateAndGetCartScenarios(activeDbProducts);
+                Assert.IsTrue(
+                    scenarios.Count > 0,
+                    "Expected cart test scenarios in CatalogTestData.xlsx -> CartScenarios.");
 
-                if (scenario.CaseType.Equals("OutOfStockAddDisabled", StringComparison.OrdinalIgnoreCase))
+                ExtentReportManager.LogInfo($"Loaded {scenarios.Count} CartScenarios row(s) from Excel.");
+
+                var loginPage = new LoginPage(ManageDriver.driver);
+                var homePage = new HomePage(ManageDriver.driver);
+                var cartPage = new CartPage(ManageDriver.driver);
+                string activeEmail = string.Empty;
+
+                foreach (CartScenarioRecord scenario in scenarios)
                 {
-                    AssertOutOfStockProductCannotBeAdded(homePage, cartPage, scenario, caseTag);
-                    continue;
-                }
+                    activeCaseId = scenario.EntryId;
+                    activeCaseTag = $"[{scenario.EntryId} | {scenario.ActorCredentialId} | {scenario.CaseType}]";
 
-                // Step 1: Add primary product from the catalog and verify navbar badge increments
-                homePage.NavigateToHome();
-                homePage.AddProductToCartByTitle(scenario.PrimaryProductName);
+                    ExtentReportManager.LogInfo(
+                        $"Starting {activeCaseTag} -> Primary='{scenario.PrimaryProductName}' (Qty={scenario.PrimaryQuantity}), Secondary='{scenario.SecondaryProductName}' (Qty={scenario.SecondaryQuantity}), ExpectedTotal=${scenario.ExpectedTotalPrice:F2}");
 
-                Assert.AreEqual(
-                    1,
-                    homePage.GetNavbarCartBadgeCount(),
-                    $"{caseTag} navbar cart badge should show 1 after adding '{scenario.PrimaryProductName}'.");
+                    activeEmail = TestSessionHelper.EnsureAuthenticatedActor(
+                        ManageDriver.driver!,
+                        loginPage,
+                        activeEmail,
+                        scenario.ActorEmail,
+                        scenario.ActorPassword,
+                        activeCaseTag);
 
-                // Step 2: If scenario requires >1 units of primary product, increment quantity on /cart
-                if (scenario.PrimaryQuantity > 1)
-                {
+                    // Start every scenario from a clean empty cart so counts and totals are deterministic
                     cartPage.NavigateToCart();
-                    for (int q = 1; q < scenario.PrimaryQuantity; q++)
+                    cartPage.ClearCartIfNotEmpty();
+
+                    if (scenario.CaseType.Equals("OutOfStockAddDisabled", StringComparison.OrdinalIgnoreCase))
                     {
-                        cartPage.IncrementProductQuantity(scenario.PrimaryProductName);
+                        AssertOutOfStockProductCannotBeAdded(homePage, cartPage, scenario, activeCaseTag);
+                        ExtentReportManager.LogPass($"{activeCaseTag} passed.");
+                        continue;
                     }
+
+                    // Step 1: Add primary product from the catalog and verify navbar badge increments
+                    homePage.NavigateToHome();
+                    homePage.AddProductToCartByTitle(scenario.PrimaryProductName);
 
                     Assert.AreEqual(
-                        scenario.PrimaryQuantity,
+                        1,
                         homePage.GetNavbarCartBadgeCount(),
-                        $"{caseTag} navbar cart badge should reflect quantity {scenario.PrimaryQuantity}.");
-                }
+                        $"{activeCaseTag} navbar cart badge should show 1 after adding '{scenario.PrimaryProductName}'.");
 
-                // Step 3: If scenario includes a secondary product, add it from catalog as well
-                if (!string.IsNullOrWhiteSpace(scenario.SecondaryProductName) && scenario.SecondaryQuantity > 0)
-                {
-                    homePage.NavigateToHome();
-                    homePage.AddProductToCartByTitle(scenario.SecondaryProductName);
-
-                    if (scenario.SecondaryQuantity > 1)
+                    // Step 2: If scenario requires >1 units of primary product, increment quantity on /cart
+                    if (scenario.PrimaryQuantity > 1)
                     {
                         cartPage.NavigateToCart();
-                        for (int q = 1; q < scenario.SecondaryQuantity; q++)
+                        for (int q = 1; q < scenario.PrimaryQuantity; q++)
                         {
-                            cartPage.IncrementProductQuantity(scenario.SecondaryProductName);
+                            cartPage.IncrementProductQuantity(scenario.PrimaryProductName);
+                        }
+
+                        Assert.AreEqual(
+                            scenario.PrimaryQuantity,
+                            homePage.GetNavbarCartBadgeCount(),
+                            $"{activeCaseTag} navbar cart badge should reflect quantity {scenario.PrimaryQuantity}.");
+                    }
+
+                    // Step 3: If scenario includes a secondary product, add it from catalog as well
+                    if (!string.IsNullOrWhiteSpace(scenario.SecondaryProductName) && scenario.SecondaryQuantity > 0)
+                    {
+                        homePage.NavigateToHome();
+                        homePage.AddProductToCartByTitle(scenario.SecondaryProductName);
+
+                        if (scenario.SecondaryQuantity > 1)
+                        {
+                            cartPage.NavigateToCart();
+                            for (int q = 1; q < scenario.SecondaryQuantity; q++)
+                            {
+                                cartPage.IncrementProductQuantity(scenario.SecondaryProductName);
+                            }
                         }
                     }
+
+                    // Step 4: Navigate to /cart and verify item counts, line prices, grand total, and DB state
+                    cartPage.NavigateToCart();
+                    AssertCartContentsAndTotalsMatchDatabase(
+                        homePage,
+                        cartPage,
+                        scenario,
+                        productLookup,
+                        activeCaseTag);
+
+                    // Leave cart clean after each scenario
+                    cartPage.ClearCartIfNotEmpty();
+                    ExtentReportManager.LogPass($"{activeCaseTag} passed.");
                 }
 
-                // Step 4: Navigate to /cart and verify item counts, line prices, grand total, and DB state
-                cartPage.NavigateToCart();
-                AssertCartContentsAndTotalsMatchDatabase(
-                    homePage,
-                    cartPage,
-                    scenario,
-                    productLookup,
-                    caseTag);
-
-                // Leave cart clean after each scenario
-                cartPage.ClearCartIfNotEmpty();
+                // Ensure clean logout so no active session leaks into subsequent test suites
+                loginPage.LogoutIfPresent();
+                ExtentReportManager.LogPass("SEL-05 completed all CartScenarios successfully.");
             }
-
-            // Ensure clean logout so no active session leaks into subsequent test suites
-            loginPage.LogoutIfPresent();
+            catch (Exception ex)
+            {
+                ExtentReportManager.LogFailureWithScreenshot(
+                    ManageDriver.driver,
+                    activeCaseId,
+                    $"{activeCaseTag} failed: {ex.GetType().Name} - {ex.Message}");
+                throw;
+            }
         }
 
         private static void AssertOutOfStockProductCannotBeAdded(
@@ -146,6 +173,9 @@ namespace Automation_Assignment.TestMethods
                 0,
                 cartPage.GetRenderedCartItems().Count,
                 $"{caseTag} cart must contain 0 items.");
+
+            ExtentReportManager.LogInfo(
+                $"{caseTag} confirmed out-of-stock product '{scenario.PrimaryProductName}' has Add disabled, badge=0, and cart rows=0.");
         }
 
         private static void AssertCartContentsAndTotalsMatchDatabase(
@@ -253,6 +283,9 @@ namespace Automation_Assignment.TestMethods
                     dbLine.Quantity,
                     $"{caseTag} PostgreSQL 'CartItems' quantity mismatch for '{entry.Key}'.");
             }
+
+            ExtentReportManager.LogInfo(
+                $"{caseTag} verified Units={expectedTotalUnits}, Subtotal=${summarySubtotal:F2}, Total=${summaryTotal:F2}, and {dbCartItems.Count} DB CartItems row(s).");
         }
     }
 }
