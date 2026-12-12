@@ -27,8 +27,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Folder Include="Reports\" />
-    <Folder Include="Screenshots\" />
     <Folder Include="TestData\" />
   </ItemGroup>
 
