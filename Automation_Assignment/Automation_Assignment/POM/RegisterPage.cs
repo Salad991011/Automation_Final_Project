@@ -7,9 +7,13 @@ using OpenQA.Selenium;
 
 namespace Automation_Assignment.POM
 {
-    public class RegisterPage
+    /// <summary>
+    /// Page Object Model for the EduShop Registration page (<c>/register</c>),
+    /// encapsulating form locators, customer signup flows, and validation/stress probes.
+    /// </summary>
+    public class RegisterPage : BasePage
     {
-        private readonly IWebDriver _driver;
+        #region Locators
 
         private static readonly By FirstNameInput = By.XPath("//input[@placeholder='John']");
         private static readonly By LastNameInput = By.XPath("//input[@placeholder='Doe']");
@@ -22,93 +26,36 @@ namespace Automation_Assignment.POM
         private static readonly By FormFeedbackMessages =
             By.XPath("//div[contains(@class,'invalid-feedback') or contains(@class,'alert-danger') or contains(@class,'text-danger')]");
 
-        public RegisterPage(IWebDriver? driver = null)
-        {
-            _driver = driver ?? ManageDriver.driver
-                ?? throw new InvalidOperationException("WebDriver is not initialized.");
-        }
+        #endregion
 
-        public void NavigateToRegister(string registerUrl)
-        {
-            _driver.Navigate().GoToUrl(registerUrl);
-            CommonMethods.WaitForVisible(_driver, FirstNameInput);
-        }
+        public RegisterPage(IWebDriver? driver = null) : base(driver) { }
 
-        public void EnterFirstName(string firstName)
-        {
-            IWebElement element = CommonMethods.WaitForVisible(_driver, FirstNameInput);
-            element.Clear();
-            if (!string.IsNullOrEmpty(firstName))
-            {
-                element.SendKeys(firstName);
-            }
-        }
+        #region Navigation & Field Actions
 
-        public void EnterLastName(string lastName)
-        {
-            IWebElement element = CommonMethods.WaitForVisible(_driver, LastNameInput);
-            element.Clear();
-            if (!string.IsNullOrEmpty(lastName))
-            {
-                element.SendKeys(lastName);
-            }
-        }
+        /// <summary>
+        /// Navigates to the registration route and waits for the form inputs to render.
+        /// </summary>
+        public void NavigateToRegister(string registerUrl = "") =>
+            NavigateAndWait(
+                string.IsNullOrWhiteSpace(registerUrl) ? GlobalConstants.RegisterUrl : registerUrl,
+                FirstNameInput);
 
-        public void EnterEmail(string email)
-        {
-            IWebElement element = CommonMethods.WaitForVisible(_driver, EmailInput);
-            element.Clear();
-            if (!string.IsNullOrEmpty(email))
-            {
-                element.SendKeys(email);
-            }
-        }
+        public void EnterFirstName(string firstName) => EnterText(FirstNameInput, firstName);
+        public void EnterLastName(string lastName) => EnterText(LastNameInput, lastName);
+        public void EnterEmail(string email) => EnterText(EmailInput, email);
+        public void EnterPassword(string password) => EnterText(PasswordInput, password);
+        public void EnterConfirmPassword(string confirmPassword) => EnterText(ConfirmPasswordInput, confirmPassword);
+        public void ClickCreateAccount() => Click(CreateAccountButton);
+        public bool TryClickCreateAccount() => TryClickIfEnabled(CreateAccountButton);
+        public void ClickSignInLink() => Click(SignInLink);
 
-        public void EnterPassword(string password)
-        {
-            IWebElement element = CommonMethods.WaitForVisible(_driver, PasswordInput);
-            element.Clear();
-            if (!string.IsNullOrEmpty(password))
-            {
-                element.SendKeys(password);
-            }
-        }
+        #endregion
 
-        public void EnterConfirmPassword(string confirmPassword)
-        {
-            IWebElement element = CommonMethods.WaitForVisible(_driver, ConfirmPasswordInput);
-            element.Clear();
-            if (!string.IsNullOrEmpty(confirmPassword))
-            {
-                element.SendKeys(confirmPassword);
-            }
-        }
+        #region Composite Workflows
 
-        public void ClickCreateAccount()
-        {
-            IWebElement button = CommonMethods.WaitForClickable(_driver, CreateAccountButton);
-            button.Click();
-        }
-
-        public bool TryClickCreateAccount()
-        {
-            try
-            {
-                IWebElement button = CommonMethods.WaitForVisible(_driver, CreateAccountButton, timeoutSeconds: 3);
-                if (!button.Enabled)
-                {
-                    return false;
-                }
-
-                button.Click();
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
+        /// <summary>
+        /// Populates all registration inputs and submits the form expecting an enabled submit button.
+        /// </summary>
         public void RegisterCustomer(
             string firstName,
             string lastName,
@@ -116,15 +63,26 @@ namespace Automation_Assignment.POM
             string password,
             string confirmPassword)
         {
-            EnterFirstName(firstName);
-            EnterLastName(lastName);
-            EnterEmail(email);
-            EnterPassword(password);
-            EnterConfirmPassword(confirmPassword);
+            FillRegistrationForm(firstName, lastName, email, password, confirmPassword);
             ClickCreateAccount();
         }
 
+        /// <summary>
+        /// Populates all registration inputs with an adversarial or boundary payload and clicks
+        /// submit only if client-side validation leaves the button enabled.
+        /// </summary>
         public void AttemptRegistrationProbe(
+            string firstName,
+            string lastName,
+            string email,
+            string password,
+            string confirmPassword)
+        {
+            FillRegistrationForm(firstName, lastName, email, password, confirmPassword);
+            TryClickCreateAccount();
+        }
+
+        private void FillRegistrationForm(
             string firstName,
             string lastName,
             string email,
@@ -136,12 +94,18 @@ namespace Automation_Assignment.POM
             EnterEmail(email);
             EnterPassword(password);
             EnterConfirmPassword(confirmPassword);
-            TryClickCreateAccount();
         }
 
+        #endregion
+
+        #region State & Validation Queries
+
+        /// <summary>
+        /// Waits until the browser redirects from <c>/register</c> back to the home catalog URL.
+        /// </summary>
         public bool IsRedirectedToHome(string baseUrl = GlobalConstants.BaseUrl)
         {
-            return CommonMethods.CreateWait(_driver).Until(drv =>
+            return CommonMethods.CreateWait(Driver).Until(drv =>
             {
                 string currentUrl = drv.Url.TrimEnd('/');
                 string expectedBase = baseUrl.TrimEnd('/');
@@ -151,12 +115,15 @@ namespace Automation_Assignment.POM
             });
         }
 
+        /// <summary>
+        /// Returns true if the browser remains on the <c>/register</c> route with the form visible.
+        /// </summary>
         public bool IsStillOnRegisterPage()
         {
             try
             {
-                return _driver.Url.Contains("/register", StringComparison.OrdinalIgnoreCase)
-                    && _driver.FindElements(FirstNameInput).Any(e => e.Displayed);
+                return Driver.Url.Contains("/register", StringComparison.OrdinalIgnoreCase)
+                    && IsDisplayed(FirstNameInput);
             }
             catch
             {
@@ -164,28 +131,20 @@ namespace Automation_Assignment.POM
             }
         }
 
-        public bool IsFormResponsiveAndIntact()
-        {
-            try
-            {
-                IWebElement firstName = _driver.FindElement(FirstNameInput);
-                IWebElement email = _driver.FindElement(EmailInput);
-                IWebElement submit = _driver.FindElement(CreateAccountButton);
-                return firstName.Displayed && firstName.Enabled
-                    && email.Displayed && email.Enabled
-                    && submit.Displayed;
-            }
-            catch
-            {
-                return false;
-            }
-        }
+        /// <summary>
+        /// Verifies that core registration inputs and submit button remain displayed and responsive.
+        /// </summary>
+        public bool IsFormResponsiveAndIntact() =>
+            AreControlsResponsive(FirstNameInput, EmailInput, CreateAccountButton);
 
+        /// <summary>
+        /// Collects all visible inline validation or server alert messages currently shown on the form.
+        /// </summary>
         public List<string> GetDisplayedFeedbackMessages()
         {
             try
             {
-                return _driver.FindElements(FormFeedbackMessages)
+                return Driver.FindElements(FormFeedbackMessages)
                     .Where(el => el.Displayed)
                     .Select(el => el.Text.Trim())
                     .Where(t => !string.IsNullOrWhiteSpace(t))
@@ -198,9 +157,6 @@ namespace Automation_Assignment.POM
             }
         }
 
-        public void ClickSignInLink()
-        {
-            CommonMethods.WaitForClickable(_driver, SignInLink).Click();
-        }
+        #endregion
     }
 }

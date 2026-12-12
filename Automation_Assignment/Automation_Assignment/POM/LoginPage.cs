@@ -1,13 +1,16 @@
-﻿using System;
-using System.Linq;
+﻿using Automation_Assignment.Data;
 using Automation_Assignment.Helpers;
 using OpenQA.Selenium;
 
 namespace Automation_Assignment.POM
 {
-    public class LoginPage
+    /// <summary>
+    /// Page Object Model for the EduShop Login page (<c>/login</c>), encapsulating
+    /// authentication locators, positive/negative login flows, and session teardown.
+    /// </summary>
+    public class LoginPage : BasePage
     {
-        private readonly IWebDriver _driver;
+        #region Locators
 
         private static readonly By EmailInput = By.XPath("//input[@placeholder='you@example.com']");
         private static readonly By PasswordInput = By.XPath("//input[@placeholder='••••••••']");
@@ -16,169 +19,143 @@ namespace Automation_Assignment.POM
         private static readonly By LogoutButtonOrLink = By.XPath("//a[@class='dropdown-item text-danger']");
         private static readonly By UserDropdownToggle =
             By.XPath("//li[contains(@class,'dropdown')]//a[contains(@class,'dropdown-toggle')]");
+        private static readonly By InlineFeedbackLocator = By.XPath("//div[contains(@class,'invalid-feedback')]");
+        #endregion
 
-        public LoginPage(IWebDriver? driver = null)
-        {
-            _driver = driver ?? ManageDriver.driver
-                ?? throw new InvalidOperationException("WebDriver is not initialized.");
-        }
+        public LoginPage(IWebDriver? driver = null) : base(driver) { }
 
-        public void NavigateToLogin(string loginUrl)
-        {
-            _driver.Navigate().GoToUrl(loginUrl);
-            CommonMethods.WaitForVisible(_driver, EmailInput);
-        }
+        #region Navigation & Field Actions
 
-        public void EnterEmail(string email)
-        {
-            IWebElement element = CommonMethods.WaitForVisible(_driver, EmailInput);
-            element.Clear();
-            if (!string.IsNullOrEmpty(email))
-            {
-                element.SendKeys(email);
-            }
-        }
+        /// <summary>
+        /// Navigates to the login route and waits until the email input is visible.
+        /// </summary>
+        public void NavigateToLogin(string loginUrl = "") =>
+            NavigateAndWait(
+                string.IsNullOrWhiteSpace(loginUrl) ? GlobalConstants.LoginUrl : loginUrl,
+                EmailInput);
 
-        public void EnterPassword(string password)
-        {
-            IWebElement element = CommonMethods.WaitForVisible(_driver, PasswordInput);
-            element.Clear();
-            if (!string.IsNullOrEmpty(password))
-            {
-                element.SendKeys(password);
-            }
-        }
+        public void EnterEmail(string email) => EnterText(EmailInput, email);
+        public void EnterPassword(string password) => EnterText(PasswordInput, password);
+        public void ClickLogin() => Click(SubmitLoginButton);
+        public bool TryClickLogin() => TryClickIfEnabled(SubmitLoginButton);
 
-        public void ClickLogin()
-        {
-            CommonMethods.WaitForClickable(_driver, SubmitLoginButton).Click();
-        }
+        #endregion
 
-        public bool TryClickLogin()
-        {
-            try
-            {
-                IWebElement button = CommonMethods.WaitForVisible(_driver, SubmitLoginButton, timeoutSeconds: 3);
-                if (!button.Enabled)
-                {
-                    return false;
-                }
+        #region Composite Workflows
 
-                button.Click();
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
+        /// <summary>
+        /// Enters credentials and clicks the login submit button.
+        /// </summary>
         public void LoginAs(string email, string password)
         {
-            EnterEmail(email);
-            EnterPassword(password);
+            FillCredentials(email, password);
             ClickLogin();
         }
 
+        /// <summary>
+        /// Populates credentials with an adversarial or boundary payload and clicks submit
+        /// only if client-side validation leaves the button enabled.
+        /// </summary>
         public void AttemptLoginProbe(string email, string password)
         {
-            EnterEmail(email);
-            EnterPassword(password);
+            FillCredentials(email, password);
             TryClickLogin();
         }
 
-        public bool IsErrorMessageDisplayed()
+        /// <summary>
+        /// Logs out the currently authenticated user via the top navbar dropdown if present,
+        /// falling back to clearing client-side auth storage if an overflow payload breaks navbar layout.
+        /// </summary>
+        public void LogoutIfPresent()
         {
             try
             {
-                return CommonMethods.WaitForVisible(_driver, ErrorMessageElement, timeoutSeconds: 5).Displayed;
+                CommonMethods.ClickElement(Driver, UserDropdownToggle, timeoutSeconds: 3);
+                CommonMethods.ClickElement(Driver, LogoutButtonOrLink, timeoutSeconds: 3);
+                CommonMethods.WaitForVisible(Driver, EmailInput, timeoutSeconds: 5);
             }
-            catch (WebDriverTimeoutException)
+            catch
             {
-                return false;
+                try
+                {
+                    ((IJavaScriptExecutor)Driver).ExecuteScript(
+                        "window.localStorage.clear(); window.sessionStorage.clear();");
+                }
+                catch
+                {
+                    // Ignore if driver is currently on an error or blank page
+                }
             }
         }
 
-        public string GetErrorMessage()
+        private void FillCredentials(string email, string password)
+        {
+            EnterEmail(email);
+            EnterPassword(password);
+        }
+
+        #endregion
+
+        #region State & Validation Queries
+
+        /// <summary>
+        /// Returns true when the server-side authentication error banner is displayed.
+        /// </summary>
+        public bool IsErrorMessageDisplayed() =>
+            !string.IsNullOrEmpty(GetErrorMessage());
+
+        /// <summary>
+        /// Reads and trims the alert banner message displayed after a failed login attempt.
+        /// </summary>
+        public string GetErrorMessage() => GetText(ErrorMessageElement, timeoutSeconds: 5);
+
+        /// <summary>
+        /// Returns true when the authenticated user dropdown toggle is visible in the navbar.
+        /// </summary>
+        public bool IsUserLoggedIn() => IsDisplayed(UserDropdownToggle);
+
+        /// <summary>
+        /// Verifies that core login inputs and the submit button remain displayed and responsive.
+        /// </summary>
+        public bool IsFormResponsiveAndIntact() =>
+            AreControlsResponsive(EmailInput, PasswordInput, SubmitLoginButton);
+        /// <summary>
+        /// Collects all visible inline <c>.invalid-feedback</c> validation messages on the login form.
+        /// </summary>
+        public string GetInlineValidationMessages()
         {
             try
             {
-                return CommonMethods.WaitForVisible(_driver, ErrorMessageElement, timeoutSeconds: 5).Text.Trim();
+                var messages = Driver.FindElements(InlineFeedbackLocator)
+                    .Where(el => el.Displayed)
+                    .Select(el => el.Text.Trim())
+                    .Where(text => !string.IsNullOrWhiteSpace(text))
+                    .Distinct();
+
+                return string.Join(" | ", messages);
             }
-            catch (WebDriverTimeoutException)
+            catch
             {
                 return string.Empty;
             }
         }
 
-        public bool IsUserLoggedIn()
+        /// <summary>
+        /// Waits up to 5 seconds for successful login redirection back to the home catalog URL.
+        /// </summary>
+        public bool IsRedirectedToHome(string homeUrl = "")
         {
+            string expected = (string.IsNullOrWhiteSpace(homeUrl) ? GlobalConstants.HomePageUrl : homeUrl).TrimEnd('/');
             try
             {
-                return _driver.FindElements(UserDropdownToggle).Any(el => el.Displayed);
+                return CommonMethods.CreateWait(Driver, timeoutSeconds: 5).Until(drv =>
+                    string.Equals(drv.Url.TrimEnd('/'), expected, StringComparison.OrdinalIgnoreCase));
             }
-            catch
+            catch (WebDriverTimeoutException)
             {
                 return false;
             }
         }
-
-        public bool IsFormResponsiveAndIntact()
-        {
-            try
-            {
-                IWebElement email = _driver.FindElement(EmailInput);
-                IWebElement password = _driver.FindElement(PasswordInput);
-                IWebElement submit = _driver.FindElement(SubmitLoginButton);
-                return email.Displayed && email.Enabled
-                    && password.Displayed && password.Enabled
-                    && submit.Displayed;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        public void LogoutIfPresent()
-        {
-            try
-            {
-                IWebElement toggle = CommonMethods.WaitForClickable(_driver, UserDropdownToggle, timeoutSeconds: 3);
-                try
-                {
-                    toggle.Click();
-                }
-                catch (Exception ex) when (ex is WebDriverException || ex is InvalidOperationException)
-                {
-                    ((IJavaScriptExecutor)_driver).ExecuteScript("arguments[0].click();", toggle);
-                }
-
-                IWebElement logout = CommonMethods.WaitForClickable(_driver, LogoutButtonOrLink, timeoutSeconds: 3);
-                try
-                {
-                    logout.Click();
-                }
-                catch (Exception ex) when (ex is WebDriverException || ex is InvalidOperationException)
-                {
-                    ((IJavaScriptExecutor)_driver).ExecuteScript("arguments[0].click();", logout);
-                }
-
-                CommonMethods.WaitForVisible(_driver, EmailInput, timeoutSeconds: 5);
-            }
-            catch (Exception)
-            {
-                // Fallback: clear client-side auth tokens if navbar layout was broken by overflow payload
-                try
-                {
-                    ((IJavaScriptExecutor)_driver).ExecuteScript(
-                        "window.localStorage.clear(); window.sessionStorage.clear();");
-                }
-                catch
-                {
-                    // Ignore if driver is on an error page
-                }
-            }
-        }
+        #endregion
     }
 }

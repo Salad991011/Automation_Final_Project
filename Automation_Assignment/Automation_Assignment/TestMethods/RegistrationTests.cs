@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using Automation_Assignment.AssistantMethod;
 using Automation_Assignment.Data;
@@ -8,6 +9,11 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Automation_Assignment.TestMethods
 {
+    /// <summary>
+    /// SEL-02: Data-driven customer registration test suite that generates unique user records
+    /// into <c>UsersData.xlsx</c>, registers each customer via the UI, verifies home redirection,
+    /// and persists verified accounts to <c>LoginInfo</c>.
+    /// </summary>
     [TestClass]
     public class RegistrationTests
     {
@@ -15,26 +21,36 @@ namespace Automation_Assignment.TestMethods
         [TestCategory("SEL-02")]
         public void SEL02_RegisterCustomersFromRegisteredUsersSheet()
         {
-            List<RegistrationUserRecord> generated = RegistrationExcelHelper.GenerateAndSaveUniqueUsers(count: 3);
-            List<RegistrationUserRecord> registeredUsersFromSheet = RegistrationExcelHelper.GetRegisteredUsers();
+            // Arrange: Generate unique candidate users and reload them from UsersData.xlsx
+            List<RegistrationUserRecord> generated = RegistrationAssistant.GenerateAndSaveUniqueUsers(count: 3);
+            List<RegistrationUserRecord> registeredUsersFromSheet = RegistrationAssistant.GetRegisteredUsers();
 
-            Assert.IsTrue(registeredUsersFromSheet.Count >= generated.Count, "Expected generated rows in RegisteredUsers sheet.");
+            Assert.IsTrue(
+                registeredUsersFromSheet.Count >= generated.Count,
+                "Expected generated rows in RegisteredUsers sheet.");
 
-            var generatedEmails = new HashSet<string>(generated.Select(u => u.Email));
+            var generatedEmails = new HashSet<string>(
+                generated.Select(u => u.Email),
+                StringComparer.OrdinalIgnoreCase);
+
             List<RegistrationUserRecord> usersToRegister = registeredUsersFromSheet
                 .Where(u => generatedEmails.Contains(u.Email))
                 .ToList();
 
-            Assert.AreEqual(generated.Count, usersToRegister.Count, "Mismatch between generated users and RegisteredUsers sheet.");
+            Assert.AreEqual(
+                generated.Count,
+                usersToRegister.Count,
+                "Mismatch between generated users and RegisteredUsers sheet.");
 
             var loginPage = new LoginPage(ManageDriver.driver);
             var registerPage = new RegisterPage(ManageDriver.driver);
             var verifiedUsers = new List<RegistrationUserRecord>();
 
+            // Act & Assert: Register each candidate user and verify redirect to Home
             foreach (RegistrationUserRecord user in usersToRegister)
             {
                 loginPage.LogoutIfPresent();
-                registerPage.NavigateToRegister(GlobalConstants.RegisterUrl);
+                registerPage.NavigateToRegister();
                 registerPage.RegisterCustomer(
                     user.FirstName,
                     user.LastName,
@@ -42,15 +58,16 @@ namespace Automation_Assignment.TestMethods
                     user.Password,
                     user.ConfirmPassword);
 
-                bool redirectedToHome = registerPage.IsRedirectedToHome(GlobalConstants.HomePageUrl);
                 Assert.IsTrue(
-                    redirectedToHome,
+                    registerPage.IsRedirectedToHome(),
                     $"Expected redirect to home '{GlobalConstants.HomePageUrl}' after registration for '{user.Email}', current URL: '{ManageDriver.driver?.Url}'.");
 
                 verifiedUsers.Add(user);
             }
 
-            RegistrationExcelHelper.SaveVerifiedLoginInfos(verifiedUsers);
+            // Clean up session state and persist verified credentials for downstream suites
+            loginPage.LogoutIfPresent();
+            RegistrationAssistant.SaveVerifiedLoginInfos(verifiedUsers);
         }
     }
 }

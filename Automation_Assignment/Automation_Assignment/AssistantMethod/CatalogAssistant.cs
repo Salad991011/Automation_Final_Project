@@ -4,11 +4,14 @@ using System.IO;
 using System.Linq;
 using Automation_Assignment.Data;
 using Automation_Assignment.Helpers;
-using Automation_Assignment.TestMethods;
 using ClosedXML.Excel;
 
 namespace Automation_Assignment.AssistantMethod
 {
+    /// <summary>
+    /// Represents a single catalog search test case row stored in the
+    /// <c>SearchKeywords</c> sheet of <c>CatalogTestData.xlsx</c>.
+    /// </summary>
     public class SearchKeywordRecord
     {
         public string EntryId { get; set; } = string.Empty;
@@ -21,7 +24,11 @@ namespace Automation_Assignment.AssistantMethod
         public string ExpectedNote { get; set; } = string.Empty;
     }
 
-    public static class CatalogExcelHelper
+    /// <summary>
+    /// Domain assistant responsible for generating positive, boundary, and negative catalog
+    /// search test cases in <c>CatalogTestData.xlsx</c> and resolving active customer actors.
+    /// </summary>
+    public static class CatalogAssistant
     {
         private static readonly string[] SearchHeaders =
         {
@@ -35,13 +42,20 @@ namespace Automation_Assignment.AssistantMethod
             "ExpectedNote"
         };
 
+        /// <summary>
+        /// Builds dynamic search test cases (live catalog titles, special-character boundaries,
+        /// case/partial matching, and negative/overflow probes), persists them to
+        /// <c>CatalogTestData.xlsx -> SearchKeywords</c>, and returns the saved rows.
+        /// </summary>
         public static List<SearchKeywordRecord> GenerateAndGetSearchKeywords(
             int randomProductCount = 3,
             IEnumerable<string>? liveCatalogTitles = null)
         {
             if (randomProductCount < 1)
             {
-                throw new ArgumentOutOfRangeException(nameof(randomProductCount), "At least 1 catalog product must be selected.");
+                throw new ArgumentOutOfRangeException(
+                    nameof(randomProductCount),
+                    "At least 1 catalog product must be selected.");
             }
 
             List<LoginCredentialRecord> activeUsers = EnsureAndGetActiveUsers();
@@ -79,7 +93,7 @@ namespace Automation_Assignment.AssistantMethod
                 });
             }
 
-            WriteRowsToSheet(
+            ExcelWorkbookHelper.WriteRowsToSheet(
                 GlobalConstants.CatalogDataExcelPath,
                 GlobalConstants.SearchKeywordsSheetName,
                 SearchHeaders,
@@ -89,93 +103,44 @@ namespace Automation_Assignment.AssistantMethod
             return ReadAllSearchKeywords();
         }
 
+        /// <summary>
+        /// Reads all persisted search test cases from <c>CatalogTestData.xlsx -> SearchKeywords</c>.
+        /// </summary>
         public static List<SearchKeywordRecord> ReadAllSearchKeywords()
         {
-            return ReadRowsFromSheet(
+            return ExcelWorkbookHelper.ReadRowsFromSheet(
                 GlobalConstants.CatalogDataExcelPath,
                 GlobalConstants.SearchKeywordsSheetName,
                 ReadSearchKeywordRow);
         }
 
-        internal static List<LoginCredentialRecord> EnsureAndGetActiveUsers()
+        /// <summary>
+        /// Returns active customer credentials from <c>UsersData.xlsx</c> (<c>IsCurrentlyUsed = true</c>),
+        /// falling back to any valid saved credentials if none are flagged active.
+        /// </summary>
+        public static List<LoginCredentialRecord> EnsureAndGetActiveUsers()
         {
             List<LoginCredentialRecord> existingUsers = TryReadUsersFromLoginInfo();
-
-            if (existingUsers.Count > 0)
+            if (existingUsers.Count == 0)
             {
-                List<LoginCredentialRecord> active = existingUsers.Where(u => u.IsCurrentlyUsed).ToList();
-                return active.Count > 0 ? active : existingUsers;
+                throw new InvalidOperationException(
+                    "No registered customer credentials found in UsersData.xlsx. Run SEL-02 (Registration) first.");
             }
 
-            new RegistrationTests().SEL02_RegisterCustomersFromRegisteredUsersSheet();
-            LoginExcelHelper.RefreshAndGetLoginTestCases(validSelectionCount: 3);
-
-            List<LoginCredentialRecord> seededUsers = TryReadUsersFromLoginInfo();
-            List<LoginCredentialRecord> seededActive = seededUsers.Where(u => u.IsCurrentlyUsed).ToList();
-            return seededActive.Count > 0 ? seededActive : seededUsers;
+            List<LoginCredentialRecord> active = existingUsers.Where(u => u.IsCurrentlyUsed).ToList();
+            return active.Count > 0 ? active : existingUsers;
         }
 
-        internal static void WriteRowsToSheet<T>(
-            string workbookPath,
-            string sheetName,
-            IReadOnlyList<string> headers,
-            IReadOnlyList<T> records,
-            Action<IXLWorksheet, int, T> writeRow)
-        {
-            using XLWorkbook workbook = ExcelWorkbookHelper.OpenOrCreateWorkbook(workbookPath);
-            IXLWorksheet sheet = ExcelWorkbookHelper.GetOrCreateSheet(
-                workbook,
-                sheetName,
-                s => ApplyHeaders(s, headers));
-
-            ExcelWorkbookHelper.ClearDataRows(sheet);
-
-            for (int i = 0; i < records.Count; i++)
-            {
-                writeRow(sheet, i + 2, records[i]);
-            }
-
-            ExcelWorkbookHelper.SaveAndAutoFit(workbook, workbookPath, sheet);
-        }
-
-        internal static List<T> ReadRowsFromSheet<T>(
-            string workbookPath,
-            string sheetName,
-            Func<IXLWorksheet, int, T?> mapRow) where T : class
-        {
-            if (!File.Exists(workbookPath))
-            {
-                throw new FileNotFoundException("Excel workbook was not found.", workbookPath);
-            }
-
-            using var workbook = new XLWorkbook(workbookPath);
-            if (!workbook.Worksheets.TryGetWorksheet(sheetName, out IXLWorksheet? sheet))
-            {
-                throw new InvalidOperationException($"Worksheet '{sheetName}' does not exist.");
-            }
-
-            var results = new List<T>();
-            int lastRow = sheet.LastRowUsed()?.RowNumber() ?? 1;
-
-            for (int row = 2; row <= lastRow; row++)
-            {
-                T? mapped = mapRow(sheet, row);
-                if (mapped != null)
-                {
-                    results.Add(mapped);
-                }
-            }
-
-            return results;
-        }
-
+        /// <summary>
+        /// Builds positive, boundary, and negative search test cases dynamically from live catalog titles.
+        /// </summary>
         private static List<(string CaseType, string Keyword, string ExpectedResultType, string Note)> BuildSearchTestSpecs(
             IReadOnlyList<string> candidatePool,
             int randomProductCount)
         {
             var specs = new List<(string CaseType, string Keyword, string ExpectedResultType, string Note)>();
 
-            // 1. Random live catalog products (dynamically normalized against unsafe characters like ")
+            // 1. Random live catalog products (normalized against unsafe characters like quotes)
             int takeCount = Math.Min(randomProductCount, candidatePool.Count);
             List<string> randomProducts = candidatePool
                 .OrderBy(_ => Random.Shared.Next())
@@ -184,15 +149,14 @@ namespace Automation_Assignment.AssistantMethod
 
             foreach (string rawProduct in randomProducts)
             {
-                string searchableKeyword = GlobalConstants.NormalizeSearchTerm(rawProduct);
                 specs.Add((
                     "ValidCatalogProduct",
-                    searchableKeyword,
+                    GlobalConstants.NormalizeSearchTerm(rawProduct),
                     "Found",
                     $"Live catalog match for '{rawProduct}'"));
             }
 
-            // 2. Dynamically detect catalog items with quote/unsafe characters for raw vs. normalized boundary testing
+            // 2. Boundary cases for catalog titles containing quote/unsafe characters (e.g., 15")
             string? unsafeCharProduct = candidatePool
                 .FirstOrDefault(p => p.IndexOfAny(GlobalConstants.SearchUnsafeCharacters) >= 0);
 
@@ -211,10 +175,8 @@ namespace Automation_Assignment.AssistantMethod
                     $"Normalized search without unsafe characters for '{unsafeCharProduct}'"));
             }
 
-            // 3. Dynamically detect catalog items with colon punctuation
-            string? colonProduct = candidatePool
-                .FirstOrDefault(p => p.Contains(':'));
-
+            // 3. Colon punctuation boundary (e.g., "Clean Code: A Handbook")
+            string? colonProduct = candidatePool.FirstOrDefault(p => p.Contains(':'));
             if (!string.IsNullOrWhiteSpace(colonProduct))
             {
                 specs.Add((
@@ -224,7 +186,7 @@ namespace Automation_Assignment.AssistantMethod
                     $"Punctuation boundary match for '{colonProduct}'"));
             }
 
-            // 4. Dynamic case-insensitive & partial substring cases derived from live catalog products
+            // 4. Case-insensitive & partial token search derived from live catalog products
             string sampleProduct = GlobalConstants.NormalizeSearchTerm(randomProducts[0]);
             specs.Add((
                 "CaseInsensitiveSearch",
@@ -243,7 +205,7 @@ namespace Automation_Assignment.AssistantMethod
                 "Found",
                 $"Partial token '{partialToken}' extracted from '{sampleProduct}'"));
 
-            // 5. Negative, whitespace, injection, and dynamic buffer-overflow boundary cases
+            // 5. Negative, whitespace, injection, and buffer-overflow boundary cases
             specs.Add(("NonExistentProduct", "QuantumHoverboard999", "Empty", "Unknown product keyword should return 0 products"));
             specs.Add(("WhitespaceOnlyQuery", "   ", "AllOrSafe", "Whitespace-only search must keep UI intact without crashing"));
             specs.Add(("SpecialCharactersInjectionProbe", "' OR 1=1 -- <script>alert(1)</script>", "Empty", "Special/HTML/SQL characters must safely return 0 results"));
@@ -254,14 +216,6 @@ namespace Automation_Assignment.AssistantMethod
                 $"Oversized ({GlobalConstants.MaxSafeSearchQueryLength * 2}-char) payload must not crash UI or backend"));
 
             return specs;
-        }
-
-        private static void ApplyHeaders(IXLWorksheet sheet, IReadOnlyList<string> headers)
-        {
-            for (int col = 0; col < headers.Count; col++)
-            {
-                sheet.Cell(1, col + 1).Value = headers[col];
-            }
         }
 
         private static void WriteSearchKeywordRow(IXLWorksheet sheet, int row, SearchKeywordRecord record)
@@ -280,7 +234,6 @@ namespace Automation_Assignment.AssistantMethod
         {
             string entryId = sheet.Cell(row, 1).GetString().Trim();
             string caseType = sheet.Cell(row, 5).GetString().Trim();
-            string keyword = sheet.Cell(row, 6).GetString();
 
             if (string.IsNullOrWhiteSpace(entryId) && string.IsNullOrWhiteSpace(caseType))
             {
@@ -294,7 +247,7 @@ namespace Automation_Assignment.AssistantMethod
                 ActorEmail = sheet.Cell(row, 3).GetString().Trim(),
                 ActorPassword = sheet.Cell(row, 4).GetString().Trim(),
                 CaseType = caseType,
-                Keyword = keyword,
+                Keyword = sheet.Cell(row, 6).GetString(),
                 ExpectedResultType = sheet.Cell(row, 7).GetString().Trim(),
                 ExpectedNote = sheet.Cell(row, 8).GetString().Trim()
             };
@@ -309,7 +262,7 @@ namespace Automation_Assignment.AssistantMethod
 
             try
             {
-                return RegistrationExcelHelper.GetAllLoginCredentials()
+                return RegistrationAssistant.GetAllLoginCredentials()
                     .Where(c => !string.IsNullOrWhiteSpace(c.Email) && !string.IsNullOrWhiteSpace(c.Password))
                     .ToList();
             }

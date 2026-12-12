@@ -9,6 +9,11 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Automation_Assignment.TestMethods
 {
+    /// <summary>
+    /// SEL-03: Data-driven product catalog search test suite that scrapes live catalog titles,
+    /// generates positive, special-character boundary, and negative/overflow queries in
+    /// <c>CatalogTestData.xlsx</c>, and verifies rendered product cards and filter-bar counters.
+    /// </summary>
     [TestClass]
     public class ProductSearchTests
     {
@@ -19,16 +24,21 @@ namespace Automation_Assignment.TestMethods
             var loginPage = new LoginPage(ManageDriver.driver);
             var homePage = new HomePage(ManageDriver.driver);
 
-            homePage.NavigateToHome(GlobalConstants.HomePageUrl);
+            // Arrange: Scrape live product titles and build dynamic search cases in CatalogTestData.xlsx
+            homePage.NavigateToHome();
             List<string> liveTitles = homePage.GetLiveCatalogProductTitles();
 
-            List<SearchKeywordRecord> searchCases = CatalogExcelHelper.GenerateAndGetSearchKeywords(
+            List<SearchKeywordRecord> searchCases = CatalogAssistant.GenerateAndGetSearchKeywords(
                 randomProductCount: 3,
                 liveCatalogTitles: liveTitles);
-            Assert.IsTrue(searchCases.Count > 0, "Expected search test cases in CatalogTestData.xlsx -> SearchKeywords.");
+
+            Assert.IsTrue(
+                searchCases.Count > 0,
+                "Expected search test cases in CatalogTestData.xlsx -> SearchKeywords.");
 
             string activeEmail = string.Empty;
 
+            // Act & Assert: Authenticate assigned actor per row and verify search behavior
             foreach (SearchKeywordRecord testCase in searchCases)
             {
                 string caseTag = $"[{testCase.EntryId} | {testCase.ActorCredentialId} | {testCase.CaseType}]";
@@ -41,7 +51,7 @@ namespace Automation_Assignment.TestMethods
                     testCase.ActorPassword,
                     caseTag);
 
-                homePage.NavigateToHome(GlobalConstants.HomePageUrl);
+                homePage.NavigateToHome();
                 string beforeCounter = homePage.GetCounterRawText();
                 homePage.SearchProduct(testCase.Keyword);
                 homePage.WaitForSearchSettled(testCase.ExpectedResultType, beforeCounter);
@@ -52,6 +62,9 @@ namespace Automation_Assignment.TestMethods
 
                 AssertSearchOutcome(homePage, testCase, caseTag);
             }
+
+            // Ensure clean logout so no active session leaks into subsequent test suites
+            loginPage.LogoutIfPresent();
         }
 
         private static void AssertSearchOutcome(HomePage homePage, SearchKeywordRecord testCase, string caseTag)

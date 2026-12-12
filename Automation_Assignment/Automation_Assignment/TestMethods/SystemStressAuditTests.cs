@@ -10,11 +10,15 @@ using OpenQA.Selenium;
 
 namespace Automation_Assignment.TestMethods
 {
+    /// <summary>
+    /// Unified adversarial, security, encoding, and UI-hygiene stress audit across
+    /// SEL-01 (Login), SEL-02 (Registration), and SEL-03 (Catalog &amp; Search).
+    /// Collects all reproducible bugs without aborting early and exports them to
+    /// <c>CatalogTestData.xlsx -> DiscoveredBugs</c>.
+    /// </summary>
     [TestClass]
     public class SystemStressAuditTests
     {
-        private const string ProbeValidPassword = "EduShop@1234";
-
         [TestMethod]
         [TestCategory("SEL-01")]
         [TestCategory("SEL-02")]
@@ -22,34 +26,31 @@ namespace Automation_Assignment.TestMethods
         [TestCategory("AdversarialAudit")]
         public void Audit_SEL01_SEL02_SEL03_ForLoggableDefects()
         {
-            var driver = ManageDriver.driver
+            IWebDriver driver = ManageDriver.driver
                 ?? throw new InvalidOperationException("WebDriver is not initialized.");
 
             var registerPage = new RegisterPage(driver);
             var loginPage = new LoginPage(driver);
             var homePage = new HomePage(driver);
 
-            string registerUrl = $"{GlobalConstants.BaseUrl.TrimEnd('/')}/register";
-            string loginUrl = $"{GlobalConstants.BaseUrl.TrimEnd('/')}/login";
-
             var allDefects = new List<DiscoveredDefectRecord>();
 
-            // 1. SEL-01 Audit: Registration form boundary, XSS, SQLi & buffer-overflow stress
+            // 1. SEL-02 Audit: Registration form boundary, XSS, SQLi & buffer-overflow stress
             loginPage.LogoutIfPresent();
             allDefects.AddRange(AdversarialAuditHelper.RunVectorAudit(
                 driver,
-                moduleTag: "SEL-01 (Registration)",
+                moduleTag: "SEL-02 (Registration)",
                 vectors: GlobalConstants.SharedAdversarialVectors,
                 executeAction: vector =>
                 {
-                    registerPage.NavigateToRegister(registerUrl);
+                    registerPage.NavigateToRegister(GlobalConstants.RegisterUrl);
                     string probeEmail = $"probe_{vector.VectorId.ToLowerInvariant()}_{Guid.NewGuid():N}@university.edu";
                     registerPage.AttemptRegistrationProbe(
                         firstName: vector.Payload,
                         lastName: "AuditProbe",
                         email: probeEmail,
-                        password: ProbeValidPassword,
-                        confirmPassword: ProbeValidPassword);
+                        password: GlobalConstants.DefaultValidPassword,
+                        confirmPassword: GlobalConstants.DefaultValidPassword);
                 },
                 evaluateDomainDefect: vector =>
                 {
@@ -58,20 +59,16 @@ namespace Automation_Assignment.TestMethods
                         return "Registration form became unresponsive or froze after input.";
                     }
 
-                    // Pure whitespace/control chars or 512/2048-char overflow in FirstName should not create a valid account
+                    // Pure whitespace/control chars or 512/2048-char overflow in FirstName must not create an account
                     bool isInvalidOrOverflowName = string.IsNullOrWhiteSpace(vector.Payload)
                         || vector.Payload.Length > 100;
 
                     if (isInvalidOrOverflowName && !registerPage.IsStillOnRegisterPage())
                     {
-                        long scrollWidth = Convert.ToInt64(((IJavaScriptExecutor)driver)
-                            .ExecuteScript("return document.documentElement.scrollWidth;"));
-                        long innerWidth = Convert.ToInt64(((IJavaScriptExecutor)driver)
-                            .ExecuteScript("return window.innerWidth;"));
-
+                        bool overflowed = HasHorizontalViewportOverflow(driver, out long scrollWidth, out long innerWidth);
                         loginPage.LogoutIfPresent();
 
-                        string layoutNote = scrollWidth > innerWidth
+                        string layoutNote = overflowed
                             ? $" AND broke navbar layout (scrollWidth={scrollWidth}px vs viewport={innerWidth}px)."
                             : ".";
 
@@ -81,15 +78,15 @@ namespace Automation_Assignment.TestMethods
                     return null;
                 }));
 
-            // 2. SEL-02 Audit: Login auth-bypass, XSS, Unicode & overflow stress
+            // 2. SEL-01 Audit: Login auth-bypass, XSS, Unicode & overflow stress
             loginPage.LogoutIfPresent();
             allDefects.AddRange(AdversarialAuditHelper.RunVectorAudit(
                 driver,
-                moduleTag: "SEL-02 (Login)",
+                moduleTag: "SEL-01 (Login)",
                 vectors: GlobalConstants.SharedAdversarialVectors,
                 executeAction: vector =>
                 {
-                    loginPage.NavigateToLogin(loginUrl);
+                    loginPage.NavigateToLogin(GlobalConstants.LoginUrl);
                     loginPage.AttemptLoginProbe(email: vector.Payload, password: vector.Payload);
                 },
                 evaluateDomainDefect: vector =>
@@ -108,8 +105,8 @@ namespace Automation_Assignment.TestMethods
                     return null;
                 }));
 
-            // 3. SEL-03 Audit: Live catalog image hygiene + adversarial search stress
-            List<LoginCredentialRecord> actors = CatalogExcelHelper.EnsureAndGetActiveUsers();
+            // 3. SEL-03 Audit: Live catalog thumbnail integrity + adversarial search stress
+            List<LoginCredentialRecord> actors = CatalogAssistant.EnsureAndGetActiveUsers();
             LoginCredentialRecord actor = actors.First();
 
             TestSessionHelper.EnsureAuthenticatedActor(
@@ -172,13 +169,23 @@ namespace Automation_Assignment.TestMethods
                     return null;
                 }));
 
-            // Re-number Bug IDs sequentially across all modules and export if any bugs were caught
+            loginPage.LogoutIfPresent();
+
+            // Re-number Bug IDs sequentially across all audited modules before exporting
             for (int i = 0; i < allDefects.Count; i++)
             {
                 allDefects[i].BugId = $"{GlobalConstants.BugIdPrefix}{i + 1:D2}";
             }
 
             AdversarialAuditHelper.ExportAndAssertZeroDefects(allDefects, "SEL-01/02/03 Stress Audit");
+        }
+
+        private static bool HasHorizontalViewportOverflow(IWebDriver driver, out long scrollWidth, out long innerWidth)
+        {
+            var js = (IJavaScriptExecutor)driver;
+            scrollWidth = Convert.ToInt64(js.ExecuteScript("return document.documentElement.scrollWidth;"));
+            innerWidth = Convert.ToInt64(js.ExecuteScript("return window.innerWidth;"));
+            return scrollWidth > innerWidth;
         }
     }
 }
